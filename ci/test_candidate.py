@@ -40,6 +40,7 @@ case $* in
     *ktor-bestgame/git/ref/heads/*) echo "$SERVER" ;;
     *repos/Sperance/ktor-bestgame*) echo "claude/tender-pasteur-a36kj2" ;;
     *releases*) printf '%s\\n' qa-60 qa-61 ;;
+    *'release view qa-61'*) echo 'Test build 1.0.1_test (commit aaaaaaa)' ;;
     *) exit 1 ;;
 esac
 """)
@@ -80,6 +81,13 @@ esac
         run = resolve()
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("server ref moved", run.stderr)
+
+    def test_working_push_preserves_documents_only_fallback(self):
+        self.env["CODE_CHANGED"] = "false"
+        run = self.run_script("qa-target.sh", "plan", str(self.directory), CLIENT, SERVER, "push", self.env["GITHUB_OUTPUT"])
+        self.assertEqual(run.returncode, 0, run.stderr)
+        expected = "build=false\nstate=skipped"
+        self.assertIn(expected, (self.directory / "output").read_text())
 
     def test_release_ref_must_be_reachable_from_default_history(self):
         source = self.directory / "history"

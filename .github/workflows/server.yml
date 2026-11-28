@@ -304,7 +304,7 @@ jobs:
         working-directory: server
         run: |
           if [ -f scripts/site-check.mjs ]; then
-            SITE_CHECK_PLAYWRIGHT="$PANEL_CHECK_PLAYWRIGHT" bash ../ci/quiet.sh site-browser node scripts/site-check.mjs
+            bash ../ci/quiet.sh site-browser node scripts/site-check.mjs
           else
             echo "::notice::this server commit predates the player site browser check"
           fi

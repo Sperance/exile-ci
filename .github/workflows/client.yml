@@ -320,6 +320,7 @@ jobs:
           SERVER: ${{ inputs.server_sha }}
           QA_CODE: ${{ inputs.qa_code }}
           QA_NAME: ${{ inputs.qa_name }}
+          CODE_CHANGED: ${{ steps.diff.outputs.core == 'true' || steps.diff.outputs.app == 'true' || steps.diff.outputs.code == 'true' }}
         run: |
           . ../ci/branches.env
           case $MODE in

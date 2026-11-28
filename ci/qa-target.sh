@@ -57,14 +57,23 @@ case $operation in
         # A working-branch push may reuse a deployed build after documents-only changes.
         if [[ $mode == push ]]; then
             latest=$(tail -n 1 <<< "$tags")
+            previous=
             if [[ -n $latest ]]; then
                 body=$(netcall read gh release view "$latest" -R "$GITHUB_REPOSITORY" --json body --jq .body)
                 sha=$(sed -n -E 's/.*commit ([0-9a-f]{7,40}).*/\1/p; s/.*\+([0-9a-f]{7}) .*/\1/p' <<< "$body" | head -n 1)
-                if [[ -n $sha ]] && previous=$(git -C "$clone" rev-parse --verify --quiet "$sha^{commit}") && [[ $previous != "$client" ]] &&
-                   [[ $(python3 -I "$here/test-stand.py" code-changed "$clone" "$previous" "$client") == false ]]; then
-                    printf 'build=false\nstate=skipped\nreason=The working push only changes files outside the QA build.\n' >> "$out"
-                    exit 0
+                if [[ -n $sha ]]; then
+                    previous=$(git -C "$clone" rev-parse --verify --quiet "$sha^{commit}") || previous=
                 fi
+            fi
+            unchanged=false
+            if [[ -z $previous ]]; then
+                [[ ${CODE_CHANGED:-true} != true ]] && unchanged=true
+            elif [[ $previous != "$client" ]] && [[ $(python3 -I "$here/test-stand.py" code-changed "$clone" "$previous" "$client") == false ]]; then
+                unchanged=true
+            fi
+            if [[ $unchanged == true ]]; then
+                printf 'build=false\nstate=skipped\nreason=The working push only changes files outside the QA build.\n' >> "$out"
+                exit 0
             fi
         fi
         private=$(GH_TOKEN="$TOKEN" qa_tags "$CLIENT_REPO")
