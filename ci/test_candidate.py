@@ -1,0 +1,184 @@
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+import branches
+
+CI = Path(__file__).resolve().parent
+CLIENT, SERVER, IMAGE = (letter * 40 for letter in "abc")
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", cwd, *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+class CandidateTest(TestCase):
+    def setUp(self):
+        self.work = TemporaryDirectory()
+        self.addCleanup(self.work.cleanup)
+        self.directory = Path(self.work.name)
+        self.env = {
+            **os.environ,
+            "PATH": f"{self.directory}:{os.environ['PATH']}",
+            "TOKEN": "test",
+            "GITHUB_OUTPUT": str(self.directory / "output"),
+            "GITHUB_REPOSITORY": "Sperance/exile-ci",
+            "GITHUB_WORKSPACE": str(self.directory),
+            "CLIENT": CLIENT,
+            "SERVER": SERVER,
+            "PIN": SERVER,
+        }
+        self.command("gh", """#!/bin/bash
+case $* in
+    *ExileForge/git/ref/heads/*) echo "$CLIENT" ;;
+    *ktor-bestgame/git/ref/heads/*) echo "$SERVER" ;;
+    *repos/Sperance/ktor-bestgame*) echo "claude/tender-pasteur-a36kj2" ;;
+    *releases*) printf '%s\\n' qa-60 qa-61 ;;
+    *) exit 1 ;;
+esac
+""")
+        self.command("git", """#!/bin/bash
+case $* in
+    *clone*) exit 0 ;;
+    *'rev-parse HEAD') echo "$CLIENT" ;;
+    *ls-tree*) printf '160000 commit %s\\tbackend\\n' "$PIN" ;;
+    *) exit 1 ;;
+esac
+""")
+
+    def command(self, name, source):
+        path = self.directory / name
+        path.write_text(source, encoding="utf-8")
+        path.chmod(0o700)
+
+    def run_script(self, script, *args):
+        return subprocess.run(["bash", CI / script, *args], env=self.env, capture_output=True, text=True)
+
+    def test_candidate_must_name_both_refs_and_both_exact_commits(self):
+        run = self.run_script("candidate.sh", "resolve", "wip-a", "", CLIENT, SERVER, str(self.directory))
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("both wip-", run.stderr)
+
+    def test_pair_must_match_gitlink_and_selected_ref_tips(self):
+        def resolve():
+            return self.run_script("candidate.sh", "resolve", "wip-client", "wip-server", CLIENT, SERVER, str(self.directory))
+
+        run = resolve()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("server_ref=wip-server", (self.directory / "output").read_text())
+        self.env["PIN"] = IMAGE
+        run = resolve()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("gitlink", run.stderr)
+        self.env["SERVER"] = IMAGE
+        run = resolve()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("server ref moved", run.stderr)
+
+    def test_release_ref_must_be_reachable_from_default_history(self):
+        source = self.directory / "history"
+        source.mkdir()
+        git(source, "init", "-q")
+        git(source, "symbolic-ref", "HEAD", "refs/heads/claude/tender-pasteur-a36kj2")
+        git(source, "config", "user.name", "test")
+        git(source, "config", "user.email", "test@example.invalid")
+        git(source, "commit", "--allow-empty", "-m", "working")
+        working = git(source, "rev-parse", "HEAD")
+        git(source, "checkout", "--detach")
+        git(source, "commit", "--allow-empty", "-m", "draft")
+        draft = git(source, "rev-parse", "HEAD")
+        self.env.update(REAL_GIT=shutil.which("git"), SOURCE_HISTORY=str(source))
+        self.command("git", '''#!/bin/bash
+args=("$@")
+for index in "${!args[@]}"; do
+    if [[ ${args[$index]} == https://* ]]; then
+        args[$index]=$SOURCE_HISTORY
+    fi
+done
+exec "$REAL_GIT" "${args[@]}"
+''')
+        released = self.run_script("candidate.sh", "working-server", working)
+        self.assertEqual(released.returncode, 0, released.stderr)
+        rejected = self.run_script("candidate.sh", "working-server", draft)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("outside the default working branch", rejected.stderr)
+
+    def test_an_occupied_number_never_counts_as_existing_qa(self):
+        used = self.run_script("qa-target.sh", "available", "qa-61")
+        self.assertNotEqual(used.returncode, 0)
+        self.assertIn("no longer available", used.stdout)
+        self.assertEqual(self.run_script("qa-target.sh", "available", "qa-62").returncode, 0)
+
+
+class QaIdentityTest(TestCase):
+    def test_live_pair_and_archive_identity(self):
+        with TemporaryDirectory() as directory:
+            work = Path(directory)
+            apk = work / "ExileForge-qa.apk"
+            apk.write_bytes(b"test apk bytes")
+            records = {
+                "stand": {"client": CLIENT, "server": SERVER, "image": IMAGE, "qa": "qa-42"},
+                "live": {"commit": IMAGE},
+                "update": {"sourceCommit": CLIENT, "serverCommit": SERVER, "versionCode": 42,
+                           "apk": apk.name, "sha256": hashlib.sha256(apk.read_bytes()).hexdigest()},
+            }
+
+            def update():
+                for name, data in records.items():
+                    (work / f"{name}.json").write_text(json.dumps(data), encoding="utf-8")
+
+            def verify(mode):
+                return subprocess.run(
+                    ["python3", "-I", CI / "qa-identity.py", mode, directory, CLIENT, SERVER, "qa-42"], check=False
+                ).returncode
+
+            update()
+            self.assertEqual(verify("live"), 0)
+            self.assertEqual(verify("archive"), 0)
+            records["live"]["commit"] = SERVER
+            update()
+            self.assertEqual(verify("live"), 1)
+            apk.write_bytes(b"another build of same number")
+            self.assertEqual(verify("archive"), 1)
+            records["live"]["commit"] = IMAGE
+            records["update"]["sourceCommit"] = IMAGE
+            update()
+            self.assertEqual(verify("live"), 1)
+
+
+class MaintenanceLeaseTest(TestCase):
+    def test_draft_moving_after_snapshot_survives(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            remote = root / "remote"
+            local = root / "local"
+            remote.mkdir()
+            local.mkdir()
+            git(remote, "init", "--bare", "-q")
+            git(local, "init", "-q")
+            git(local, "config", "user.name", "test")
+            git(local, "config", "user.email", "test@example.invalid")
+            git(local, "commit", "--allow-empty", "-m", "observed")
+            observed = git(local, "rev-parse", "HEAD")
+            git(local, "push", str(remote), "HEAD:refs/heads/wip-test")
+            git(local, "commit", "--allow-empty", "-m", "new work")
+            current = git(local, "rev-parse", "HEAD")
+            git(local, "push", str(remote), "HEAD:refs/heads/wip-test")
+
+            def local_push(mode, token, directory, *args):
+                args = [str(remote) if arg.startswith("https://github.com/") else arg for arg in args]
+                return subprocess.run(["git", "-C", directory, *args], capture_output=True, text=True)
+
+            with patch.object(branches, "remote_git", side_effect=local_push):
+                stale = branches.delete_checked("ExileForge", "token", local, "wip-test", observed)
+                self.assertNotEqual(stale.returncode, 0)
+                self.assertIn("stale info", stale.stdout)
+                self.assertEqual(git(remote, "rev-parse", "refs/heads/wip-test"), current)
+                current_lease = branches.delete_checked("ExileForge", "token", local, "wip-test", current)
+                self.assertEqual(current_lease.returncode, 0, current_lease.stderr)

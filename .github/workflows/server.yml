@@ -76,6 +76,9 @@ on:
       qa_run:
         type: string
         default: ''
+      qa_refs:
+        type: string
+        default: ''
       skip_test:
         type: boolean
         default: false
@@ -107,6 +110,10 @@ on:
         default: ''
       qa_run:
         description: 'deploy-test: id of the client.yml run whose sealed artifact qa-publish holds the test build files (published only after the deploy succeeded)'
+        required: false
+        default: ''
+      qa_refs:
+        description: 'deploy-test: approved client and server branch names, separated by a colon (set by the client workflow)'
         required: false
         default: ''
       skip_test:
@@ -163,6 +170,12 @@ jobs:
           INPUT_SHA: ${{ inputs.sha }}
           TOKEN: ${{ secrets.SOURCE_TOKEN }}
         run: . ci/branches.env && bash ci/resolve.sh "$SERVER_REPO" "$SERVER_BRANCH" server push deploy rebuild deploy-test check-wip
+      - name: Production commit belongs to the default working branch
+        if: ${{ steps.target.outputs.mode == 'deploy' || steps.target.outputs.mode == 'rebuild' }}
+        env:
+          TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: bash ci/candidate.sh working-server "$SHA"
       # Пуш в рабочую ветку - fast-forward из wip: commit status `check-wip` = success на этом sha или на предке, после которого менялись только документы
       # (ci/docs-only.py trusted), значит, что проверки, панель и совместимость уже зелёные на этом коде, и они пропускаются; остаются образ (уже
       # собранный Check wip - берётся готовым) и метка «проверен». Режим rebuild (Release → server-rebuild) проверки идёт заново всегда. Статуса нет или
@@ -287,6 +300,14 @@ jobs:
       - name: Browser check of the panel charts
         working-directory: server
         run: bash ../ci/quiet.sh panel bash scripts/check.sh panel
+      - name: Browser check of the player site
+        working-directory: server
+        run: |
+          if [ -f scripts/site-check.mjs ]; then
+            SITE_CHECK_PLAYWRIGHT="$PANEL_CHECK_PLAYWRIGHT" bash ../ci/quiet.sh site-browser node scripts/site-check.mjs
+          else
+            echo "::notice::this server commit predates the player site browser check"
+          fi
       - name: Encrypted log
         if: failure()
         uses: ./.github/actions/upload-log
@@ -544,7 +565,7 @@ jobs:
     # Включает ожидание постов в Telegram (telegram-important, telegram-server-notes)
     timeout-minutes: 30
     outputs:
-      deployed: ${{ steps.client.outputs.ready == 'true' }}
+      deployed: ${{ steps.deploy.outcome == 'success' }}
     concurrency:
       group: deploy
       cancel-in-progress: false
@@ -594,8 +615,8 @@ jobs:
             [[ $commit == "$SHA" ]] || echo "only notes changed after $commit: its checked image goes out"
             { echo "ready=true"; echo "digest=$digest"; echo "sha=$commit"; } >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::no checked image for $SHA: its push run has not finished or failed; after fixing use Release -> server-rebuild"
-            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::error::no checked image for $SHA: wait for the working branch checks, or use Release -> server-rebuild"
+            exit 1
           fi
 
       # Сервер не встаёт раньше клиента (1.81.5): новый API_REVISION уезжает на VPS только когда опубликован релиз
@@ -636,7 +657,13 @@ jobs:
           cat "$PUBLIC_NOTES" 2>/dev/null || true
           exit $code
 
+      - name: Recheck production history before deploy
+        if: ${{ steps.client.outputs.ready == 'true' }}
+        env:
+          TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: bash ci/candidate.sh working-server "$SHA"
       - name: Update the server on the VPS
+        id: deploy
         if: ${{ steps.client.outputs.ready == 'true' }}
         env:
           HOST: ${{ secrets.DEPLOY_HOST }}
@@ -700,6 +727,20 @@ jobs:
         with:
           name: deploy-log
 
+      - name: Report production deployment
+        if: always()
+        env:
+          DEPLOY_OUTCOME: ${{ steps.deploy.outcome }}
+          IMAGE_SHA: ${{ steps.image.outputs.sha }}
+          CLIENT_READY: ${{ steps.client.outputs.ready }}
+        run: |
+          if [ "$DEPLOY_OUTCOME" = success ]; then
+            echo "- Production deployed: selected `$SHA`, checked image `$IMAGE_SHA`." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$CLIENT_READY" = false ]; then
+            echo "- Production not deployed: the published client API is older than the selected server." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- Production not deployed: see the failing checks or deploy step." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Forget the key
         if: always()
         run: rm -f "$RUNNER_TEMP/key"
@@ -774,6 +815,17 @@ jobs:
       # Файлы стенда теста (update.sh, compose, verify, mongo-health) CI кладёт сам ДО выката: ключ теста привязан к update.sh, и команда stand-files принимает
       # только архив с точным списком имён и сверенным sha256 (ci/stand-files.sh, сторож ci/guard-test-version.py). Старый update.sh теста команду отвергает -
       # предупреждение «нужна разовая установка», выкат идёт дальше. Содержимое файлов в журнал не выводится.
+      - name: Verify approved QA refs before changing test files
+        if: ${{ inputs.qa_refs != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          QA_REFS: ${{ inputs.qa_refs }}
+          CLIENT_SHA: ${{ inputs.client_sha }}
+          QA_TAG: ${{ inputs.qa_tag }}
+        run: |
+          bash ci/candidate.sh verify-qa "$QA_REFS" "$CLIENT_SHA" "$SHA"
+          bash ci/qa-target.sh available "$QA_TAG"
       - name: Refresh the test stand files
         env:
           HOST: ${{ secrets.DEPLOY_HOST }}
@@ -807,6 +859,17 @@ jobs:
             echo "::warning::the prod server does not accept the report relay key: the test stand keeps its own report queue"
             echo "- релей отчётов: **бой не принимает ключ** — тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Verify approved QA refs before deployment
+        if: ${{ inputs.qa_refs != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          QA_REFS: ${{ inputs.qa_refs }}
+          CLIENT_SHA: ${{ inputs.client_sha }}
+          QA_TAG: ${{ inputs.qa_tag }}
+        run: |
+          bash ci/candidate.sh verify-qa "$QA_REFS" "$CLIENT_SHA" "$SHA"
+          bash ci/qa-target.sh available "$QA_TAG"
       - name: Update the test server on the VPS
         env:
           HOST: ${{ secrets.DEPLOY_HOST }}
@@ -925,21 +988,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      # Сборка теста приходит с пуша (голова рабочей ветки клиента) или из Check wip (голова wip клиента): годится голова любой из двух
-      - name: Still the head of the working branch or wip
+      - name: Verify the approved QA refs before publication
         id: head
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          QA_REFS: ${{ inputs.qa_refs }}
+          SERVER_SHA: ${{ needs.resolve.outputs.sha }}
         run: |
-          . ci/branches.env
-          [[ $TAG =~ ^qa-[0-9]+$ ]] || { echo "::error::'$TAG' is not a test build tag"; exit 1; }
-          head=$(GH_TOKEN="$HEAD_TOKEN" bash ci/retry.sh read gh api "repos/$CLIENT_REPO/git/ref/heads/$CLIENT_BRANCH" --jq .object.sha)
-          wip=$(GH_TOKEN="$HEAD_TOKEN" bash ci/retry.sh read gh api "repos/$CLIENT_REPO/git/ref/heads/$WIP_BRANCH" --jq .object.sha 2>/dev/null || true)
-          current=true
-          [ "$head" = "$CLIENT_SHA" ] || [ "$wip" = "$CLIENT_SHA" ] || { echo "::warning::${CLIENT_SHA:0:12} is the head of neither the working branch nor wip: a newer push owns the test build, $TAG is not published"; current=false; }
-          if bash ci/retry.sh read gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "$TAG is already published"; current=false; fi
-          echo "current=$current" >> "$GITHUB_OUTPUT"
+          bash ci/candidate.sh verify-qa "$QA_REFS" "$CLIENT_SHA" "$SERVER_SHA"
+          bash ci/qa-target.sh available "$TAG"
+          echo "current=true" >> "$GITHUB_OUTPUT"
       - if: steps.head.outputs.current == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -952,13 +1011,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SEAL_AGE_IDENTITY: ${{ secrets.SEAL_AGE_IDENTITY }}
+          TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          QA_REFS: ${{ inputs.qa_refs }}
+          SERVER_SHA: ${{ needs.resolve.outputs.sha }}
         run: |
           bash ci/seal.sh -d sealed/qa-publish.enc files
           name=$(python3 -I -c 'import json; print(json.load(open("files/qa/update.json"))["versionName"])')
+          if [ -n "$QA_REFS" ]; then
+            python3 -I ci/qa-identity.py archive files/qa "$CLIENT_SHA" "$SERVER_SHA" "$TAG"
+          fi
+          bash ci/candidate.sh verify-qa "$QA_REFS" "$CLIENT_SHA" "$SERVER_SHA"
           code=${TAG#qa-}
           sig=(); [ -s files/qa/update.json.sig ] && sig=(files/qa/update.json.sig)
           bash ci/retry.sh once gh release create "$TAG" files/qa/ExileForge-qa.apk files/qa/update.json "${sig[@]}" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --latest=false --title "ExileForge test $code" --notes "Test build $name (commit ${CLIENT_SHA:0:7}) for the test server. Newest qa-* wins."
+            --prerelease --latest=false --title "ExileForge test $code" --notes "Test build $name (commit $CLIENT_SHA) for the test server. Newest qa-* wins."
           echo "published $TAG"
           if bash ci/retry.sh read gh release view qa-latest -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             bash ci/retry.sh idem gh release upload qa-latest files/qa/ExileForge-qa.apk files/qa/update.json "${sig[@]}" -R "$GITHUB_REPOSITORY" --clobber

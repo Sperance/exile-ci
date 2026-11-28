@@ -19,7 +19,7 @@
 #                                     stores - заново выложить выпущенную версию в магазины; cache - только архивы для облачных
 #                                     сессий агента (job `gradle-cache`); check-wip - все проверки как у пуша кода (core, app, контракт с
 #                                     сервером), не по разнице, без релиза, и параллельно тестовый APK (qa-apk, qa-sign): его зовёт check-wip.yml
-#                                     как вызываемый workflow на текущем wip клиента; test-wip - выкат теста тем же прогоном check-wip.yml после
+#                                     как вызываемый workflow на согласованной ветке кандидата; test-wip - выкат теста тем же прогоном check-wip.yml после
 #                                     всех зелёных ворот (qa-release с артефактом этого прогона; ворота не повторяются).
 # Релиз (только режим release): versionName без релиза в exile-ci после зелёных проверок - тег v<версия> здесь с APK, update.json и заметками
 # RELEASE_NOTES.md (их читает игра, Updates.kt); карты R8 (mapping.txt прямого APK, mapping-play.txt и mapping-rustore.txt магазинов) - только в релиз того же тега приватного ExileForge
@@ -44,7 +44,7 @@
 # Зелёные деревья: пуш (и ручной push) после успешных ворот кладёт в кэш Actions пустую метку `client-green-<дерево>-<ворота>` (дерево -
 # ci/green-tree.sh: код без RELEASE_NOTES.md и номера версии). Режим release ищет метки и пропускает ворота, чей код уже был зелёным;
 # метки нет - ворота идут как обычно. Метка живёт в кэше Actions (до 7 суток без обращений).
-# Тестовая сборка (flavor qa, vars.TEST_SERVER_URL): обычно её собирает и выкатывает Check wip (режимы check-wip и test-wip, sha - голова wip), пуш того
+# Тестовая сборка (flavor qa, vars.TEST_SERVER_URL): обычно её собирает и выкатывает Check wip (режимы check-wip и test-wip, sha - согласованная голова ветки), пуш того
 # же кода её не повторяет (предрелиз qa-<n> уже есть); пуш (режим push, sha - голова рабочей ветки) собирает её сам, если код клиента или пин backend/
 # отличается от стоящего на тесте (новейший qa-<n>; любой файл, кроме .md, audit/, .claude/ и номера версии; ci/test-stand.py code-changed).
 # Job `qa-apk` (параллельно с воротами) собирает qa-вариант (R8, одноразовый ключ; карта R8 едет запечатанной вместе с APK), `qa-sign` подписывает его ключом релиза, `qa-release` готовит файлы предрелиза qa-<число
@@ -70,6 +70,21 @@ on:
       sha:
         type: string
         default: ''
+      client_ref:
+        type: string
+        default: ''
+      server_ref:
+        type: string
+        default: ''
+      server_sha:
+        type: string
+        default: ''
+      qa_code:
+        type: string
+        default: ''
+      qa_name:
+        type: string
+        default: ''
       server_head:
         type: boolean
         default: false
@@ -79,6 +94,15 @@ on:
       skip_test:
         type: boolean
         default: false
+    outputs:
+      qa_code:
+        value: ${{ jobs.changes.outputs.qa_code }}
+      qa_name:
+        value: ${{ jobs.changes.outputs.qa_name }}
+      qa_state:
+        value: ${{ jobs.changes.outputs.qa_state }}
+      qa_reason:
+        value: ${{ jobs.changes.outputs.qa_reason }}
   workflow_dispatch:
     inputs:
       mode:
@@ -151,6 +175,10 @@ jobs:
       qa: ${{ steps.qa.outputs.build }}
       qa_name: ${{ steps.qa.outputs.name }}
       qa_code: ${{ steps.qa.outputs.code }}
+      qa_state: ${{ steps.qa.outputs.state }}
+      qa_reason: ${{ steps.qa.outputs.reason }}
+      qa_ref: ${{ steps.qa.outputs.ref }}
+      qa_server: ${{ steps.qa.outputs.server }}
       tag: ${{ steps.release.outputs.tag }}
       suffix: ${{ steps.release.outputs.pending == 'true' && '-release' || steps.target.outputs.mode == 'check-wip' && '-wip' || '' }}
     steps:
@@ -277,66 +305,44 @@ jobs:
           fi
           { echo "pending=$pending"; echo "stores=$stores"; echo "tag=v$version"; } >> "$GITHUB_OUTPUT"
           echo "v$version: release pending=$pending, stores=$stores"
-      # Тестовая сборка: пуш (sha - голова рабочей ветки) или Check wip (режимы check-wip и test-wip: sha - голова wip), только при заданном адресе
-      # тестового сервера и только если код клиента или пин backend/ отличается от сборки, что уже стоит на тесте (коммит новейшего предрелиза qa-<n>;
-      # ci/test-stand.py code-changed: .md, audit/, .claude/ и номер версии - не код). Предрелиз qa-<n> этого числа уже есть - сборка этого кода уже
-      # выкачена (Check wip выкатывает тест сам, пуш того же кода её не повторяет). Версия: <последний боевой тег + k patch>_test, k - порядковый номер
-      # тестового обновления после тега (ci/qa-files.py version: прошлая версия - из qa-latest, повтор той же сборки - из её предрелиза qa-<n>);
-      # число коммитов ветки - и versionCode, и номер предрелиза qa-<n>, в строку версии не входит.
+      # При Check wip номер и имя APK фиксируются в первом вызове; test-wip использует те же значения.
       - name: Test build target
         id: qa
         working-directory: src
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          TOKEN: ${{ secrets.SOURCE_TOKEN }}
           TEST_SERVER_URL: ${{ vars.TEST_SERVER_URL }}
           MODE: ${{ steps.target.outputs.mode }}
           SHA: ${{ steps.target.outputs.sha }}
-          CORE: ${{ steps.diff.outputs.core }}
-          APP: ${{ steps.diff.outputs.app }}
-          CODE: ${{ steps.diff.outputs.code }}
+          CLIENT_REF: ${{ inputs.client_ref }}
+          SERVER_REF: ${{ inputs.server_ref }}
+          SERVER: ${{ inputs.server_sha }}
+          QA_CODE: ${{ inputs.qa_code }}
+          QA_NAME: ${{ inputs.qa_name }}
         run: |
           . ../ci/branches.env
-          build=false
           case $MODE in
             push) branch=$CLIENT_BRANCH ;;
-            check-wip | test-wip) branch=$WIP_BRANCH ;;
-            *) branch="" ;;
+            check-wip | test-wip) branch=${CLIENT_REF:-$WIP_BRANCH} ;;
+            *) exit 0 ;;
           esac
-          if [ -z "$TEST_SERVER_URL" ]; then
-            echo "TEST_SERVER_URL is not set: no test build"
-          elif [ -z "$branch" ]; then
-            echo "not a push or Check wip: no test build"
-          else
-            head=$(GH_TOKEN="$HEAD_TOKEN" bash ../ci/retry.sh read gh api "repos/$CLIENT_REPO/git/ref/heads/$branch" --jq .object.sha)
-            prev=$(bash ../ci/retry.sh read gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.prerelease) | .tag_name' | grep -E '^qa-[0-9]+$' | sort -t- -k2 -n | tail -1 || true)
-            stand=""
-            if [ -n "$prev" ]; then
-              short=$(bash ../ci/retry.sh read gh release view "$prev" -R "$GITHUB_REPOSITORY" --json body --jq .body | sed -n -e 's/.*commit \([0-9a-f]\{7\}\).*/\1/p' -e 's/.*+\([0-9a-f]\{7\}\) .*/\1/p' | head -1)
-              [ -z "$short" ] || stand=$(git rev-parse --verify --quiet "$short^{commit}" || true)
-            fi
-            if [ -n "$stand" ]; then
-              changed=$(python3 -I ../ci/test-stand.py code-changed . "$stand" "$SHA")
-              echo "test stand: $prev (${stand:0:12}), client code changed since: $changed"
-            elif [ "$MODE" = push ] && [ "$CORE" != true ] && [ "$APP" != true ] && [ "$CODE" != true ]; then
-              changed=false
-            else
-              changed=true
-            fi
-            code=$(git rev-list --count "$SHA")
-            if [ "$head" != "$SHA" ]; then
-              echo "${SHA:0:12} is not the head of $branch: no test build"
-            elif [ "$changed" != true ]; then
-              echo "the client code on the test stand is the same: no test build"
-            elif bash ../ci/retry.sh read gh release view "qa-$code" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              echo "::warning::qa-$code is already published: this code is already on the test stand (or a rewritten wip reuses the number - the next commit gets a new one)"
-            else
-              bash ../ci/qa-version.sh . "$SHA" "$GITHUB_OUTPUT"
-              build=true
-              echo "test build $code"
-            fi
+          pin=$(git ls-tree "$SHA" backend | awk '$1 == "160000" {print $3}')
+          [[ $pin =~ ^[0-9a-f]{40}$ && $pin == "${SERVER:-$pin}" ]] || { echo "::error::the QA gitlink does not match the server SHA"; exit 1; }
+          if ! bash ../ci/candidate.sh verify "$branch" "$SERVER_REF" "$SHA" "$pin"; then
+            [[ $MODE == push || ( $MODE == check-wip && -z $CLIENT_REF ) ]] || exit 1
+            printf 'build=false\nstate=skipped\nreason=A newer push owns the test build.\n' >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-          echo "build=$build" >> "$GITHUB_OUTPUT"
+          printf 'ref=%s\nserver=%s\n' "$branch" "$pin" >> "$GITHUB_OUTPUT"
+          if [ -z "$TEST_SERVER_URL" ]; then
+            printf 'build=false\nstate=skipped\nreason=TEST_SERVER_URL is not configured.\n' >> "$GITHUB_OUTPUT"
+          elif [ "$MODE" = test-wip ]; then
+            [[ $QA_CODE =~ ^[0-9]+$ && $QA_NAME =~ ^[0-9]+\.[0-9]+\.[0-9]+_test$ ]] || { echo "::error::Check wip did not supply the planned APK version"; exit 1; }
+            printf 'build=true\nstate=build\ncode=%s\nname=%s\n' "$QA_CODE" "$QA_NAME" >> "$GITHUB_OUTPUT"
+          else
+            bash ../ci/qa-target.sh plan . "$SHA" "$pin" "$MODE" "$GITHUB_OUTPUT"
+          fi
 
   core:
     needs: changes
@@ -1252,21 +1258,23 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - name: Still the head of its branch
+      - name: Still the head of the approved ref
         id: head
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          TOKEN: ${{ secrets.SOURCE_TOKEN }}
           MODE: ${{ needs.changes.outputs.mode }}
+          CLIENT_REF: ${{ needs.changes.outputs.qa_ref }}
+          SERVER_REF: ${{ inputs.server_ref }}
+          SERVER: ${{ needs.changes.outputs.qa_server }}
         run: |
-          . ci/branches.env
-          branch=$CLIENT_BRANCH
-          [ "$MODE" = test-wip ] && branch=$WIP_BRANCH
-          head=$(GH_TOKEN="$HEAD_TOKEN" bash ci/retry.sh read gh api "repos/$CLIENT_REPO/git/ref/heads/$branch" --jq .object.sha)
-          current=true
-          [ "$head" = "$SHA" ] || { echo "a newer push owns the test build: nothing is published"; current=false; }
-          if bash ci/retry.sh read gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "$TAG is already published"; current=false; fi
-          echo "current=$current" >> "$GITHUB_OUTPUT"
+          if ! bash ci/candidate.sh verify "$CLIENT_REF" "$SERVER_REF" "$SHA" "$SERVER"; then
+            [ "$MODE" = push ] || exit 1
+            echo "- QA skipped: a newer push owns the test build." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          bash ci/qa-target.sh available "$TAG"
+          echo "current=true" >> "$GITHUB_OUTPUT"
       - if: steps.head.outputs.current == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -1305,10 +1313,11 @@ jobs:
         env:
           SEAL_AGE_IDENTITY: ${{ secrets.SEAL_AGE_IDENTITY }}
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          SERVER: ${{ needs.changes.outputs.qa_server }}
         run: |
           . ../ci/build-tasks.env
           bash ../ci/seal.sh -d ../sealed/qa.enc ../signed
-          python3 ../ci/qa-files.py release "../signed/$QA_APK" "$QA_NAME" "$QA_CODE" ../qa "$RUNNER_TEMP/plan.txt" "${SHA:0:7}" "$RUNNER_TEMP/test-update.json"
+          python3 ../ci/qa-files.py release "../signed/$QA_APK" "$QA_NAME" "$QA_CODE" ../qa "$RUNNER_TEMP/plan.txt" "$SHA" "$RUNNER_TEMP/test-update.json" "$SERVER"
           bash ../ci/sign-update.sh ../qa/update.json
       - if: steps.head.outputs.current == 'true'
         name: Private prerelease with the R8 map
@@ -1333,6 +1342,8 @@ jobs:
           marker=$(python3 -I ci/test-history.py marker "$RUNNER_TEMP/test-update.json")
           notes=$(printf 'R8 mapping of test build %s\n<!-- issues: %s -->\n%s' "$QA_NAME" "$issues" "$marker")
           if bash ci/retry.sh read gh release view "$TAG" -R "$CLIENT_REPO" >/dev/null 2>&1; then
+            tag_sha=$(GH_TOKEN="$SOURCE_TOKEN" bash ci/retry.sh read gh api "repos/$CLIENT_REPO/git/ref/tags/$TAG" --jq .object.sha)
+            [[ $tag_sha == "$SHA" ]] || { echo "::error::private $TAG belongs to another client commit; retry with a new QA number"; exit 1; }
             bash ci/retry.sh idem gh release upload "$TAG" mapping.txt.gz -R "$CLIENT_REPO" --clobber
             bash ci/retry.sh idem gh release edit "$TAG" -R "$CLIENT_REPO" --notes "$notes"
           else
@@ -1357,10 +1368,13 @@ jobs:
         name: Deploy the test server and wait for it
         env:
           GH_TOKEN: ${{ github.token }}
+          TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          CLIENT_REF: ${{ needs.changes.outputs.qa_ref }}
+          SERVER_REF: ${{ inputs.server_ref }}
+          SERVER: ${{ needs.changes.outputs.qa_server }}
         run: |
-          pin=$(git -C src ls-tree "$SHA" backend | awk '{print $3}')
-          [[ $pin =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the client commit pins no server in backend/"; exit 1; }
-          bash ci/dispatch-wait.sh server.yml main -f mode=deploy-test -f sha="$pin" -f client_sha="$SHA" -f qa_tag="$TAG" -f qa_run="$GITHUB_RUN_ID"
+          bash ci/candidate.sh verify "$CLIENT_REF" "$SERVER_REF" "$SHA" "$SERVER"
+          bash ci/dispatch-wait.sh server.yml main -f mode=deploy-test -f sha="$SERVER" -f client_sha="$SHA" -f qa_refs="$CLIENT_REF:$SERVER_REF" -f qa_tag="$TAG" -f qa_run="$GITHUB_RUN_ID"
       - name: Encrypted log
         if: failure()
         uses: ./.github/actions/upload-log

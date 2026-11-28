@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+. "$here/retry.sh"
+
+qa_tags() {
+    netcall read gh api --paginate "repos/$1/releases?per_page=100" \
+        --jq '.[] | select(.prerelease and (.draft | not) and (.tag_name | test("^qa-[0-9]+$"))) | .tag_name' | sort -t- -k2,2n
+}
+
+confirm() {
+    local client=$1 server=$2 tags=$3 work=$4 tag digest expected
+    [[ $client =~ ^[0-9a-f]{40}$ && $server =~ ^[0-9a-f]{40}$ ]] || return 1
+    bash "$here/test-stand.sh" fetch "$work/stand.json" >&2 || return 1
+    bash "$here/test-stand.sh" live "$work/live.json" || return 1
+    tag=$(tail -n 1 <<< "$tags")
+    [[ $tag =~ ^qa-[0-9]+$ ]] || return 1
+    netcall read gh release download "$tag" -R "$GITHUB_REPOSITORY" -p update.json -O "$work/update.json" --clobber >/dev/null || return 1
+    python3 -I "$here/qa-identity.py" live "$work" "$client" "$server" "$tag" || return 1
+    digest=$(netcall read gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | select(.name == "ExileForge-qa.apk") | .digest // ""') || return 1
+    if [[ -z $digest ]]; then
+        netcall read gh release download "$tag" -R "$GITHUB_REPOSITORY" -p ExileForge-qa.apk -O "$work/qa.apk" --clobber >/dev/null || return 1
+        digest=sha256:$(sha256sum "$work/qa.apk" | cut -d' ' -f1)
+    fi
+    expected=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["sha256"])' "$work/update.json")
+    [[ $digest == "sha256:$expected" ]] || return 1
+    printf '%s\n' "$tag"
+}
+
+operation=$1
+case $operation in
+    confirm)
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+        tags=$(qa_tags "$GITHUB_REPOSITORY")
+        confirm "$2" "$3" "$tags" "$work"
+        ;;
+    available)
+        [[ $2 =~ ^qa-[0-9]+$ ]] || exit 1
+        tags=$(qa_tags "$GITHUB_REPOSITORY")
+        latest=$(tail -n 1 <<< "$tags")
+        if [[ -n $latest ]] && (( ${2#qa-} <= ${latest#qa-} )); then
+            echo "::error::QA number $2 is no longer available (latest is $latest); run Check wip again for a new build number"
+            exit 1
+        fi
+        ;;
+    plan)
+        clone=$2 client=$3 server=$4 mode=$5 out=$6
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+        tags=$(qa_tags "$GITHUB_REPOSITORY")
+        if tag=$(confirm "$client" "$server" "$tags" "$work"); then
+            printf 'build=false\nstate=already-live\nreason=The exact pair and published APK (%s) were verified.\n' "$tag" >> "$out"
+            exit 0
+        fi
+        # A working-branch push may reuse a deployed build after documents-only changes.
+        if [[ $mode == push ]]; then
+            latest=$(tail -n 1 <<< "$tags")
+            if [[ -n $latest ]]; then
+                body=$(netcall read gh release view "$latest" -R "$GITHUB_REPOSITORY" --json body --jq .body)
+                sha=$(sed -n -E 's/.*commit ([0-9a-f]{7,40}).*/\1/p; s/.*\+([0-9a-f]{7}) .*/\1/p' <<< "$body" | head -n 1)
+                if [[ -n $sha ]] && previous=$(git -C "$clone" rev-parse --verify --quiet "$sha^{commit}") && [[ $previous != "$client" ]] &&
+                   [[ $(python3 -I "$here/test-stand.py" code-changed "$clone" "$previous" "$client") == false ]]; then
+                    printf 'build=false\nstate=skipped\nreason=The working push only changes files outside the QA build.\n' >> "$out"
+                    exit 0
+                fi
+            fi
+        fi
+        private=$(GH_TOKEN="$TOKEN" qa_tags "$CLIENT_REPO")
+        last=$(printf '%s\n%s\n' "$tags" "$private" | sort -t- -k2,2n | tail -n 1)
+        code=$(git -C "$clone" rev-list --count "$client")
+        if [[ -n $last ]] && (( code <= ${last#qa-} )); then
+            code=$(( ${last#qa-} + 1 ))
+            echo "QA number advanced to $code because $last already exists"
+        fi
+        bash "$here/qa-version.sh" "$clone" "$client" "$out" "$code"
+        printf 'build=true\nstate=build\nreason=A new APK and test deployment are required.\n' >> "$out"
+        ;;
+    *) echo "::error::unknown QA target operation"; exit 1 ;;
+esac
