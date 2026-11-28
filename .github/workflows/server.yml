@@ -255,6 +255,8 @@ jobs:
           persist-credentials: 'false'
           fetch-depth: 0
           java: '21'
+          # Пишущий кэш: панель собирает тот же сервер, classpath плагинов берётся из кэша, а не с портала Gradle.
+          cache-writer: 'true'
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -437,6 +439,10 @@ jobs:
           persist-credentials: 'false'
           fetch-depth: 0
           java: '21'
+          # Пишущий кэш: сборка образа тянет classpath плагинов (ktor, ktlint) с портала Gradle, а портал под нагрузкой
+          # отвечает 404. С тёплым кэшем зависимостей classpath берётся из кэша, и после вытеснения записи джоба
+          # сохраняет её заново - холодной (без своего кэша) она больше не остаётся.
+          cache-writer: 'true'
       # buildkit - с зеркала Google: Docker Hub отвечал таймаутом и toomanyrequests
       - if: steps.existing.outputs.digest == ''
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -453,14 +459,22 @@ jobs:
           SOURCE_DATE_EPOCH: 0
         run: |
           # Сборка слоёв образа: без кэша конфигурации (Gradle пишет «Problems writing to Binary store ...», когда резолвится classpath
-          # и падает кэш конфигурации) и с одним повтором после чистки временных файлов.
+          # и падает кэш конфигурации) и с повторами после чистки временных файлов: портал Gradle под нагрузкой отвечает 404 на
+          # маркеры плагинов, и через паузу он отвечает снова.
           code=0
-          bash ../ci/quiet.sh layout bash gradlew --no-configuration-cache dockerLayers || code=$?
-          if [ "$code" != 0 ]; then
-            rm -rf "$HOME/.gradle/.tmp"
-            code=0
+          attempt=1
+          while [ "$attempt" -le 3 ]; do
             bash ../ci/quiet.sh layout bash gradlew --no-configuration-cache dockerLayers || code=$?
-          fi
+            if [ "$code" = 0 ]; then
+              break
+            fi
+            rm -rf "$HOME/.gradle/.tmp"
+            if [ "$attempt" -lt 3 ]; then
+              echo "::notice::сборка слоёв образа не удалась (попытка $attempt из 3), повтор через $((attempt * 20))s"
+              sleep $((attempt * 20))
+            fi
+            attempt=$((attempt + 1))
+          done
           [ "$code" = 0 ] || exit "$code"
           # Версию посчитал Gradle из git (server-version.properties) - та же, что сервер отдаёт в манифесте.
           SERVER_VERSION=$(sed -n 's/^version=//p' build/generated/serverVersion/server-version.properties)

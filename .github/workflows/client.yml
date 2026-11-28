@@ -380,6 +380,9 @@ jobs:
         with:
           sha: ${{ needs.changes.outputs.sha }}
           token: ${{ secrets.SOURCE_TOKEN }}
+          # Пишущий кэш: classpath плагинов клиента (ktlint, foojay) есть только на портале Gradle, и портал под нагрузкой
+          # отвечает 404 - с тёплым кэшем зависимостей сборка обходится без него.
+          cache-writer: 'true'
       - name: Fast Android guards
         working-directory: src
         run: bash ../ci/quiet.sh app-fast bash scripts/check.sh app-fast
@@ -451,7 +454,7 @@ jobs:
             artifact: ui-apks-minified
             prefix: MINIFIED
             stage: false
-            writer: 'false'
+            writer: 'true'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/source
@@ -526,6 +529,8 @@ jobs:
         with:
           sha: ${{ needs.changes.outputs.sha }}
           token: ${{ secrets.SOURCE_TOKEN }}
+          # Пишущий кэш: сборка релиза берёт classpath плагинов из кэша, а не с портала Gradle.
+          cache-writer: 'true'
       - name: Build release APK (build-only key)
         working-directory: src
         env:
@@ -568,6 +573,8 @@ jobs:
         with:
           sha: ${{ needs.changes.outputs.sha }}
           token: ${{ secrets.SOURCE_TOKEN }}
+          # Пишущий кэш: сборка релиза берёт classpath плагинов из кэша, а не с портала Gradle.
+          cache-writer: 'true'
       - name: Build Play bundle (build-only key)
         working-directory: src
         run: |
@@ -607,6 +614,8 @@ jobs:
         with:
           sha: ${{ needs.changes.outputs.sha }}
           token: ${{ secrets.SOURCE_TOKEN }}
+          # Пишущий кэш: сборка релиза берёт classpath плагинов из кэша, а не с портала Gradle.
+          cache-writer: 'true'
       - name: Build RuStore APK (build-only key)
         working-directory: src
         run: |
@@ -1110,6 +1119,8 @@ jobs:
         with:
           sha: ${{ needs.changes.outputs.sha }}
           token: ${{ secrets.SOURCE_TOKEN }}
+          # Пишущий кэш: сборка тестового APK берёт classpath плагинов из кэша, а не с портала Gradle.
+          cache-writer: 'true'
       - name: Build the test APK (build-only key)
         working-directory: src
         env:
@@ -1562,6 +1573,8 @@ jobs:
         with:
           sha: ${{ needs.changes.outputs.sha }}
           token: ${{ secrets.SOURCE_TOKEN }}
+          # Пишущий кэш: job резолвит все зависимости клиента и сервера, его кэш должен уметь пережить вытеснение.
+          cache-writer: 'true'
       # После деплоя сервера с новыми файлами сборки: архив под голову рабочей ветки сервера, чтобы сессии не докачивали зависимости
       - name: Server head instead of the pin
         if: ${{ inputs.server_head == true }}

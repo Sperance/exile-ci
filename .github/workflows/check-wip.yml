@@ -24,6 +24,8 @@
 #      ci/guard-permissions.py - вызываемый workflow просит права на запись, которых не даёт вызывающий: прогон вызванного идёт с токеном вызывающего;
 #      ci/guard-gradle-repos.py - в pluginManagement корня сервера, правил сервера и корня клиента нет зеркала Maven Central или портал Gradle стоит раньше него: buildscript-классpath
 #      тогда идёт через портал, который отдаёт 429, а Gradle прячет это под «Problems writing to Binary store ...»;
+#      ci/guard-cache-writers.py - job, которая зовёт gradlew, берёт кэш Gradle только на чтение: после вытеснения записи зависимостей она холодная навсегда,
+#      а портал Gradle отдаёт 404 на маркеры плагинов (ktor, ktlint) - сборка падает «Plugin ... was not found in any of the following sources»;
 #      ci/docs-only.py parity - список «только документы» exile-ci разошёлся с scripts/docs-only.sh сервера (хук pre-push и precheck);
 #   3a. test-dry-run: сухой прогон вычисления версий теста на свежих данных GitHub (ci/test-server-version.sh - тот же код, что у deploy-test сервера, и ci/qa-version.sh - как у тестовой
 #      сборки клиента) без выкладки и записи; красное тут - красное и у настоящего deploy-test, поэтому оно роняет и статус check-wip;
@@ -243,6 +245,7 @@ jobs:
           python3 -I ci/guard-gradle-repos.py --server "$RUNNER_TEMP/server-settings.gradle.kts" --server-rules "$RUNNER_TEMP/server-rules-settings.gradle.kts" --client "$RUNNER_TEMP/client-settings.gradle.kts"
           python3 -I ci/guard-paths.py
           python3 -I ci/guard-permissions.py
+          python3 -I ci/guard-cache-writers.py
           python3 -I ci/docs-only.py parity "$RUNNER_TEMP/docs-only.sh"
       - name: One rules version per release
         env:

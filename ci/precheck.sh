@@ -11,7 +11,8 @@
 #            ci/guard-dispatch.py (запуск workflow только через ci/dispatch-wait.sh, у запускаемого вход caller в run-name),
 #            ci/guard-age.py (каждая зовущаяся утилита age ставится ensure_age), ci/guard-paths.py (путь к файлу этого репозитория считается от рабочего каталога шага и не ведёт наружу),
 #            ci/guard-permissions.py (вызываемый workflow не просит прав на запись, которых не даёт вызывающий; запускаемый workflow берёт права из своего файла),
-#            ci/guard-gradle-repos.py (зеркало Maven Central в pluginManagement обоих корней Gradle и правил раньше портала Gradle)
+#            ci/guard-gradle-repos.py (зеркало Maven Central в pluginManagement обоих корней Gradle и правил раньше портала Gradle),
+#            ci/guard-cache-writers.py (job, которая зовёт gradlew, обязана брать кэш Gradle писателем: читатель после вытеснения записи зависимостей остаётся холодным навсегда)
 # В конце печатается таблица времён шагов; любой упавший шаг даёт код 1, остальные шаги всё равно идут.
 set -uo pipefail
 
@@ -74,6 +75,7 @@ guards() {
     python3 -I ci/guard-edge.py || code=1
     python3 -I ci/guard-paths.py || code=1
     python3 -I ci/guard-permissions.py || code=1
+    python3 -I ci/guard-cache-writers.py || code=1
     python3 -I ci/guard-schedule.py || code=1
     # Сторожа с файлами репозиториев: в check-wip идут копии файлов из клонов, локально - сами локальные клоны.
     # Без них (нет EXILE_CLIENT/EXILE_SERVER) эти проверки пропускаются: их файлов на машине нет.
