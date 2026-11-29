@@ -231,6 +231,7 @@ jobs:
           bash ci/retry.sh read git -C srv show "$SERVER:deploy/test/install.sh" > "$RUNNER_TEMP/install.sh"
           bash ci/retry.sh read git -C srv show "$SERVER:deploy/update.sh" > "$RUNNER_TEMP/update.sh"
           bash ci/retry.sh read git -C srv show "$SERVER:scripts/docs-only.sh" > "$RUNNER_TEMP/docs-only.sh"
+          bash ci/retry.sh read git -C srv show "$SERVER:.githooks/pre-push" > "$RUNNER_TEMP/pre-push-hook"
           bash ci/retry.sh read git -C srv show "$SERVER:settings.gradle.kts" > "$RUNNER_TEMP/server-settings.gradle.kts"
           bash ci/retry.sh read git -C srv show "$SERVER:rules/settings.gradle.kts" > "$RUNNER_TEMP/server-rules-settings.gradle.kts"
           bash ci/retry.sh read git -C cli show "$CLIENT:settings.gradle.kts" > "$RUNNER_TEMP/client-settings.gradle.kts"
@@ -247,6 +248,7 @@ jobs:
           python3 -I ci/guard-permissions.py
           python3 -I ci/guard-cache-writers.py
           python3 -I ci/docs-only.py parity "$RUNNER_TEMP/docs-only.sh"
+          python3 -I ci/guard-status-contract.py --hook "$RUNNER_TEMP/pre-push-hook"
       - name: One rules version per release
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -319,7 +321,9 @@ jobs:
           bash ci/retry.sh read gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check-wip.yml/runs?status=success&per_page=10" --jq '.workflow_runs[] | {id, run_started_at, updated_at}' > "$runs" || : > "$runs"
           python3 -I ci/check-wip-timing.py "$jobs" "$run" "$runs" || true
       # Сторож доверия: записанный статус читается обратно тем же токеном (SOURCE_TOKEN) и тем же путём, что ворота пуша в client.yml и server.yml;
-      # не прочитался (нет права «Commit statuses: read») - красное, иначе пуш молча повторял бы все проверки
+      # не прочитался (нет права «Commit statuses: read») - красное, иначе пуш молча повторял бы все проверки.
+      # Текст описания статуса - из ci/status-description.sh: его читает хук pre-push приватных репозиториев («Check wip success (…)»),
+      # и сторож контракта (ci/guard-status-contract.py, job guards) сверяет обе стороны, чтобы текст CI и шаблон хука не разошлись
       - name: Record check-wip on both commits
         env:
           TOKEN: ${{ secrets.CHECK_WIP_TOKEN || secrets.EXILEFORGE_TOKEN }}
@@ -330,9 +334,9 @@ jobs:
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           . ci/branches.env
-          if [ "$GREEN" = true ]; then state=success; text="client and server wip checked together"; else state=failure; text="check-wip failed or was cancelled"; fi
-          bash ci/check-wip-status.sh "$CLIENT_REPO" "$CLIENT" "$state" "$text (server ${SERVER:0:12})" "$URL"
-          bash ci/check-wip-status.sh "$SERVER_REPO" "$SERVER" "$state" "$text (client ${CLIENT:0:12})" "$URL"
+          if [ "$GREEN" = true ]; then state=success; else state=failure; fi
+          bash ci/check-wip-status.sh "$CLIENT_REPO" "$CLIENT" "$state" "$(bash ci/status-description.sh "$state" server "$SERVER")" "$URL"
+          bash ci/check-wip-status.sh "$SERVER_REPO" "$SERVER" "$state" "$(bash ci/status-description.sh "$state" client "$CLIENT")" "$URL"
           TOKEN="$READ_TOKEN" bash ci/check-wip-read.sh --expect "$state" "$CLIENT_REPO" "$CLIENT"
           TOKEN="$READ_TOKEN" bash ci/check-wip-read.sh --expect "$state" "$SERVER_REPO" "$SERVER"
           [ "$state" = success ]
