@@ -636,6 +636,32 @@ jobs:
           cat "$PUBLIC_NOTES" 2>/dev/null || true
           exit $code
 
+      # Ключ релея отчётов уходит боевому серверу третьим словом stdin: без него релей на бое выключен (RQ_001 - «очередь отчётов
+      # на этом сервере недоступна»), тест-стенд шлёт запись очереди на бой и получает отказ - отчёт, поданный с теста, теряется.
+      # Проверка боевым ключом: ответ с кодом RQ_/BUG_ значит, что маршрут релея на бое есть (RQ_001 - ключ ещё не задан, его как раз
+      # и ставит этот шаг; BUG_004 - ключ принят, записи №1 нет), RQ_002 - ключ отвергнут, тогда в сервер уходит `-` и бой остаётся без релея.
+      - name: The report relay answers this key
+        id: relay
+        env:
+          SERVER_URL: ${{ vars.SERVER_URL }}
+          REPORTS_RELAY_TOKEN: ${{ secrets.REPORTS_RELAY_TOKEN }}
+        run: |
+          if [[ -z $REPORTS_RELAY_TOKEN ]]; then
+            echo "relay=-" >> "$GITHUB_OUTPUT"
+            echo "- релей отчётов: ключ не задан, тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          body=$(bash ci/retry.sh read curl -sS --max-time 20 -X POST -H "Authorization: Bearer $REPORTS_RELAY_TOKEN" -H 'Content-Type: application/json' \
+            -d '{"op":"ISSUE","number":1}' "${SERVER_URL%/}/api/v1/reports-relay" || true)
+          if printf '%s' "$body" | grep -qE '"errorCode":"(RQ_|BUG_)'; then
+            echo "relay=$REPORTS_RELAY_TOKEN" >> "$GITHUB_OUTPUT"
+            echo "- релей отчётов: бой принимает ключ" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "relay=-" >> "$GITHUB_OUTPUT"
+            echo "::warning::the prod server does not accept the report relay key: the test stand keeps its own report queue"
+            echo "- релей отчётов: **бой не принимает ключ** — тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Update the server on the VPS
         if: ${{ steps.client.outputs.ready == 'true' }}
         env:
