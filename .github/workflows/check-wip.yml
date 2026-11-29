@@ -249,6 +249,7 @@ jobs:
           python3 -I ci/guard-cache-writers.py
           python3 -I ci/docs-only.py parity "$RUNNER_TEMP/docs-only.sh"
           python3 -I ci/guard-status-contract.py --hook "$RUNNER_TEMP/pre-push-hook"
+          python3 -I ci/guard-step-self-ref.py
       - name: One rules version per release
         env:
           GITHUB_TOKEN: ${{ github.token }}

@@ -14,7 +14,8 @@
 #            ci/guard-gradle-repos.py (зеркало Maven Central в pluginManagement обоих корней Gradle и правил раньше портала Gradle),
 #            ci/guard-cache-writers.py (job, которая зовёт gradlew, обязана брать кэш Gradle писателем: читатель после вытеснения записи зависимостей остаётся холодным навсегда),
 #            ci/guard-status-contract.py (текст статуса «check-wip», который пишет CI, подходит под шаблон хука pre-push приватных репозиториев),
-#            ci/guard-step-outputs.py (значение steps.X.outputs.Y берётся только из шага с id: X своей же задачи - иначе оно пустое и workflow зелёный)
+#            ci/guard-step-outputs.py (значение steps.X.outputs.Y берётся только из шага с id: X своей же задачи - иначе оно пустое и workflow зелёный),
+#            ci/guard-step-self-ref.py (условие шага читает только те шаги своей задачи, что уже выполнялись: своё или позднее - значение пустое, шаг не идёт)
 # В конце печатается таблица времён шагов; любой упавший шаг даёт код 1, остальные шаги всё равно идут.
 set -uo pipefail
 
@@ -80,6 +81,7 @@ guards() {
     python3 -I ci/guard-cache-writers.py || code=1
     python3 -I ci/guard-schedule.py || code=1
     python3 -I ci/guard-step-outputs.py || code=1
+    python3 -I ci/guard-step-self-ref.py || code=1
     # Сторожа с файлами репозиториев: в check-wip идут копии файлов из клонов, локально - сами локальные клоны.
     # Без них (нет EXILE_CLIENT/EXILE_SERVER) эти проверки пропускаются: их файлов на машине нет.
     if [ -n "${EXILE_CLIENT:-}" ] && [ -n "${EXILE_SERVER:-}" ]; then
