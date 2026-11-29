@@ -1267,12 +1267,18 @@ jobs:
           [ "$head" = "$SHA" ] || { echo "a newer push owns the test build: nothing is published"; current=false; }
           if bash ci/retry.sh read gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "$TAG is already published"; current=false; fi
           echo "current=$current" >> "$GITHUB_OUTPUT"
-      - if: steps.head.outputs.current == 'true'
+      - if: steps.head.outputs.current == 'true' && steps.qa-artifact.outcome == 'success'
+        id: qa-artifact
+        continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: exile-forge-qa
           path: sealed
-      - if: steps.head.outputs.current == 'true'
+      - if: steps.head.outputs.current == 'true' && steps.qa-artifact.outcome != 'success'
+        name: No new test build in this run
+        run: |
+          echo "::notice::the test APK was not assembled in this run (the build number is taken or the code on the test stand is the same): the test stand keeps the current build"
+      - if: steps.head.outputs.current == 'true' && steps.qa-artifact.outcome == 'success'
         name: Test plan since the previous test build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1289,7 +1295,7 @@ jobs:
           fi
           python3 -I ci/qa-files.py plan src "$old" "$SHA" "$RUNNER_TEMP/plan.txt"
           echo "QA_BASE=$old" >> "$GITHUB_ENV"
-      - if: steps.head.outputs.current == 'true'
+      - if: steps.head.outputs.current == 'true' && steps.qa-artifact.outcome == 'success'
         name: Test history record
         env:
           SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
@@ -1299,7 +1305,7 @@ jobs:
           echo "::add-mask::$basic"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
           python3 -I ci/test-history.py record src "$QA_BASE" "$SHA" "$QA_NAME" "$QA_CODE" "$RUNNER_TEMP/plan.txt" "$RUNNER_TEMP/test-update.json"
-      - if: steps.head.outputs.current == 'true'
+      - if: steps.head.outputs.current == 'true' && steps.qa-artifact.outcome == 'success'
         name: Test release files
         working-directory: src
         env:
@@ -1310,7 +1316,7 @@ jobs:
           bash ../ci/seal.sh -d ../sealed/qa.enc ../signed
           python3 ../ci/qa-files.py release "../signed/$QA_APK" "$QA_NAME" "$QA_CODE" ../qa "$RUNNER_TEMP/plan.txt" "${SHA:0:7}" "$RUNNER_TEMP/test-update.json"
           bash ../ci/sign-update.sh ../qa/update.json
-      - if: steps.head.outputs.current == 'true'
+      - if: steps.head.outputs.current == 'true' && steps.qa-artifact.outcome == 'success'
         name: Private prerelease with the R8 map
         env:
           GH_TOKEN: ${{ secrets.EXILEFORGE_TOKEN }}
@@ -1343,17 +1349,17 @@ jobs:
             | sort -rn | tail -n +6 | while IFS=$'\t' read -r _ old ids; do
                 for id in $ids; do bash ci/retry.sh idem gh api -X DELETE "repos/$CLIENT_REPO/releases/assets/$id" >/dev/null || echo "::warning::mapping of $old was not deleted"; done
               done
-      - if: steps.head.outputs.current == 'true'
+      - if: steps.head.outputs.current == 'true' && steps.qa-artifact.outcome == 'success'
         name: Seal the files for the publication after the test deploy
         run: bash ci/seal.sh --transit sealed-out/qa-publish.enc qa
-      - if: steps.head.outputs.current == 'true'
+      - if: steps.head.outputs.current == 'true' && steps.qa-artifact.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: qa-publish
           path: sealed-out/qa-publish.enc
           retention-days: 2
           if-no-files-found: error
-      - if: steps.head.outputs.current == 'true'
+      - if: steps.head.outputs.current == 'true' && steps.qa-artifact.outcome == 'success'
         name: Deploy the test server and wait for it
         env:
           GH_TOKEN: ${{ github.token }}
