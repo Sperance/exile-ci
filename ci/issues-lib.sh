@@ -34,7 +34,7 @@ elif state != "open":
     sys.exit(1)
 elif labels & {"disputed", "in-progress"} or s.get("workId") or detail.get("authorReplyAfterVerificationAt", 0) > 0:
     print("waiting")
-elif "ready" not in labels and not (s.get("test", False) and "verified" in labels):
+elif "ready" not in labels and "verified" not in labels:
     print("waiting")
 else:
     print(int(s["revision"]), int(s.get("readyBuild", 0)))
@@ -55,7 +55,8 @@ queue_close() {
   state=$(queue_release_state "$url" "$test" "$n" "$label") || return 1
   if release_state_unchanged "$state" "$n" "$test"; then return 0; fi
   read -r revision ready_build <<<"$state"
-  if [[ $test == true ]]; then
+  # QA-сборка, в которой правка попала в клиент, должна быть в этом выпуске: иначе отчёт (и тестовый, и продовый) ждёт.
+  if [[ $test == true ]] || [[ $ready_build =~ ^[1-9][0-9]*$ ]]; then
     code=0
     qa_in_release "$ready_build" "$released" "$checkout" "$private_repo" || code=$?
     if [[ $code == 1 ]]; then

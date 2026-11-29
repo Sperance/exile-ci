@@ -96,12 +96,28 @@ REPORTS_WORK_TOKEN=fixture close_issues https://example.test "$test" v1.2.3 42
                 self.assertFalse(posted)
 
     def test_release_closure_skips_prod_reports_without_ready_stage(self):
-        for labels in ([], ["in-progress"], ["verified"], ["ready", "in-progress"]):
+        for labels in ([], ["in-progress"], ["ready", "in-progress"]):
             with self.subTest(labels=labels):
                 result, posted = self.close_report(before={"summary": {"number": 42, "revision": 9, "labels": labels}})
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("keeping the report open", result.stdout)
                 self.assertFalse(posted)
+
+    def test_release_closure_closes_a_prod_report_confirmed_by_its_author(self):
+        result, posted = self.close_report(
+            before={"summary": {"number": 42, "revision": 9, "labels": ["verified"], "readyBuild": 6353}},
+            written={"number": 42, "state": "closed", "stateReason": "completed", "labels": ["v1.2.3"]},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(posted)
+        self.assertIn("closed in v1.2.3", result.stdout)
+
+    def test_release_closure_keeps_a_prod_report_whose_test_build_is_outside_the_release(self):
+        result, posted = self.close_report(
+            before={"summary": {"number": 42, "revision": 9, "labels": ["ready"], "readyBuild": 4242}},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(posted)
 
     def test_release_closure_does_not_write_without_matching_queue_and_build(self):
         for fields in ({}, {"test": True}):
