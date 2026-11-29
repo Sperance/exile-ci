@@ -349,10 +349,15 @@ jobs:
           # Сборка без кэша конфигурации (Gradle пишет «Problems writing to Binary store ...», когда резолвится classpath
           # и падает кэш конфигурации) и с одним повтором после чистки временных файлов. Стектрейс - в шифрованный журнал,
           # чтобы следующее падение читалось без догадок.
+          # Повтор чистит и демон, и кэш метаданных модулей: Gradle прячет настоящую ошибку разрешения classpath под
+          # «Problems writing to Binary store ...», а сломанное состояние живёт и в демоне, и в метаданных, поэтому повтор
+          # без чистки падает тем же самым. Классpath сервера (плагин ktor с commons-compress и commons-lang3) резолвится
+          # из сети каждый раз: кэш этого job'а чужой (клиентский), а портал Gradle под нагрузкой отвечает 404.
           code=0
           bash ../ci/quiet.sh server-dist bash gradlew --no-configuration-cache --stacktrace installDist || code=$?
           if [ "$code" != 0 ]; then
-            rm -rf "$HOME/.gradle/.tmp"
+            bash gradlew --stop >/dev/null 2>&1 || true
+            rm -rf "$HOME/.gradle/.tmp" "$HOME/.gradle/caches/modules-2"/metadata-*
             code=0
             bash ../ci/quiet.sh server-dist bash gradlew --no-configuration-cache --stacktrace installDist || code=$?
           fi
