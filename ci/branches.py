@@ -4,8 +4,8 @@
 Имя черновика - строго ^wip-[a-z0-9-]+$, ветки сессии - ^claude/.+$: `wip`, `main`, ветка по умолчанию и прочие рабочие ветки не трогаются никогда, в том числе с force.
 Ночной обход (DRAFTS пуст) берёт все wip-* и claude/* репозитория. Без force ветка удаляется, только когда все его коммиты вошли в `wip` или в ветку по умолчанию репозитория: `git cherry <ветка> <черновик>`
 не оставляет «+» (коммит либо содержится в ветке, либо совпадает с чужим по patch-id - координатор вливает пакеты cherry-pick'ом, sha другие).
-Читает голый клон веток (приватные - токеном SOURCE_TOKEN, exile-ci - GITHUB_TOKEN), удаляет REST DELETE /git/refs/heads/<ветка>:
-EXILEFORGE_TOKEN для ExileForge и ktor-bestgame (нужен Contents: write), GITHUB_TOKEN для exile-ci. Нет токена или 403/404 - предупреждение
+Читает голый клон веток (приватные - токеном SOURCE_TOKEN, exile-ci - GITHUB_TOKEN), удаляет Git push с точным lease на проверенный SHA:
+EXILEFORGE_TOKEN для ExileForge и ktor-bestgame (нужен Contents: write), GITHUB_TOKEN для exile-ci. Нет токена или SHA изменился - предупреждение
 со счётчиком, остальные репозитории идут дальше.
 
 Окружение: DRAFTS - пары `репозиторий:ветка` через пробел (пусто - все wip-* и claude/* трёх репозиториев), FORCE=true - без проверки влития
@@ -58,9 +58,19 @@ def mirror(repo, token, directory):
     """Голый клон всех веток репозитория; токен - заголовком одной команды, в конфиг клона не попадает."""
     subprocess.run(["git", "init", "--bare", "--quiet", directory], check=True, capture_output=True)
     url = f"https://github.com/{OWNER}/{repo}.git"
+    return remote_git("read", token, directory, "fetch", "--quiet", "--no-tags", url, "+refs/heads/*:refs/heads/*").returncode == 0
+
+
+def remote_git(mode, token, directory, *args):
     auth = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-    done = net.run("read", ["git", "-C", directory, "-c", f"http.extraheader=AUTHORIZATION: basic {auth}", "fetch", "--quiet", "--no-tags", url, "+refs/heads/*:refs/heads/*"], capture_output=True, text=True)
-    return done.returncode == 0
+    return net.run(mode, ["git", "-C", directory, "-c", f"http.extraheader=AUTHORIZATION: basic {auth}", *args],
+                   capture_output=True, text=True)
+
+
+def delete_checked(repo, token, directory, branch, sha):
+    ref = f"refs/heads/{branch}"
+    url = f"https://github.com/{OWNER}/{repo}.git"
+    return remote_git("once", token, directory, "push", "--porcelain", f"--force-with-lease={ref}:{sha}", url, f":{ref}")
 
 
 def integrated(directory, draft, upstreams):
@@ -119,38 +129,43 @@ def sweep(repo, wanted, force, count):
     status, body = api("GET", f"/repos/{OWNER}/{repo}", read)
     if status == 200:
         default = body["default_branch"]
-    elif not force:
+    else:
         say(f"::warning::{name}: default branch unreadable (HTTP {status}), repository skipped")
         return
     with tempfile.TemporaryDirectory() as directory:
         if not mirror(repo, read, directory):
             say(f"::warning::{name}: clone failed, repository skipped")
             return
-        heads = git(directory, "for-each-ref", "--format=%(refname:short)", "refs/heads").stdout.split()
-        existing = set(heads)
+        heads = dict(line.split() for line in git(
+            directory, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"
+        ).stdout.splitlines())
         candidates = wanted or [h for h in heads if h.startswith("wip-") or h.startswith("claude/")]
-        upstreams = [u for u in dict.fromkeys([UPSTREAM, default]) if u in existing]
+        upstreams = [u for u in dict.fromkeys([UPSTREAM, default]) if u in heads]
         for branch in candidates:
             if not sweepable(branch) or branch == default:
                 count["refused"] += 1
                 say(f"::warning::{name}: a name outside wip-<id> and claude/* refused")
                 continue
-            if branch not in existing:
+            if branch not in heads:
                 say(f"{name}: a requested draft is already gone")
                 continue
-            if not force and (not upstreams or not integrated(directory, branch, upstreams)):
+            sha = heads[branch]
+            if not force and (not upstreams or not integrated(directory, sha, upstreams)):
                 count["kept"] += 1
                 continue
             if not write:
                 count["refused"] += 1
                 say(f"::warning::{name}: no token with Contents: write, draft not deleted")
                 continue
-            code, _ = api("DELETE", f"/repos/{OWNER}/{repo}/git/refs/heads/{branch}", write)
-            if code == 204:
+            done = delete_checked(repo, write, directory, branch, sha)
+            if done.returncode == 0:
                 count["deleted"] += 1
             else:
                 count["refused"] += 1
-                say(f"::warning::{name}: delete refused with HTTP {code} - the token needs Contents: write")
+                if "stale info" in done.stdout:
+                    say(f"::warning::{name}: the draft moved after verification and was kept")
+                else:
+                    say(f"::warning::{name}: Git refused the checked deletion; check the ref and Contents: write permission")
     say(f"{name}: deleted {count['deleted']}, kept {count['kept']}, refused {count['refused']}")
 
 

@@ -44,7 +44,7 @@ on:
   workflow_dispatch:
     inputs:
       what:
-        description: 'server - deploy checked head; server-rebuild - checks, image and deploy; client - cumulative release: version commit, checks, release, server deploy, balance of the test stand to prod (bump below); balance - only the balance and client texts of the test stand to prod; client-shots - UI tests and store images only; telegram - edit the existing announcement of the latest release; important - post the new IMPORTANT.md of the server; server-notes - post the new server note lines again; preview - summary of what the release would contain, nothing is released'
+        description: 'server - deploy a checked server commit from the working history; server-rebuild - checks, image and deploy; client - cumulative release: version commit, checks, release, server deploy, balance of the test stand to prod (bump below); balance - only the balance and client texts of the test stand to prod; client-shots - UI tests and store images only; telegram - edit the existing announcement of the latest release; important - post the new IMPORTANT.md of the server; server-notes - post the new server note lines again; preview - summary of what the release would contain, nothing is released'
         type: choice
         options: [ server, server-rebuild, client, balance, client-shots, telegram, important, server-notes, preview ]
         default: server
@@ -61,6 +61,10 @@ on:
         description: 'server, server-rebuild, client: release without the test stand (the head need not be on the test, the server head is deployed, the test balance is not carried); the summary says it was released past the test'
         type: boolean
         default: false
+      server_sha:
+        description: 'server or server-rebuild only: exact SHA from the default working history; must match the test ledger unless skip_test is set'
+        required: false
+        default: ''
 
 permissions:
   actions: write
@@ -78,14 +82,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      # Сервер выкатывается тот, что стоит на тесте (запись ci/test-stand.sh), с skip_test - голова рабочей ветки (sha пуст). Записи нет и skip_test
-      # не отмечен - отказ: на тест ещё ничего не выкатывали.
+      # Без skip_test берём сервер из записи теста. С skip_test - явный SHA или рабочая голова.
+      # Путь деплоя отдельно проверяет, что SHA входит в историю рабочей ветки.
       - name: Server to deploy
         id: stand
         if: ${{ inputs.what == 'server' || inputs.what == 'server-rebuild' }}
         env:
           GH_TOKEN: ${{ github.token }}
           SKIP_TEST: ${{ inputs.skip_test }}
+          SELECTED_SHA: ${{ inputs.server_sha }}
+          TOKEN: ${{ secrets.SOURCE_TOKEN }}
           REPORTS_API_URL: ${{ vars.SERVER_URL }}
           REPORTS_WORK_TOKEN: ${{ secrets.REPORTS_WORK_TOKEN }}
         run: |
@@ -94,8 +100,17 @@ jobs:
           [ "$code" -eq 0 ] || [ "$code" -eq 3 ] || exit "$code"
           file=-; sha=
           if [ "$code" -eq 0 ]; then file="$RUNNER_TEMP/stand.json"; sha=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["server"])' "$file"); fi
-          if [ "$SKIP_TEST" = true ]; then sha=
-          elif [ -z "$sha" ]; then echo "::error::no deploy to the test stand is recorded yet: wait for the test deploy of a client push (or tick skip_test)"; exit 1
+          if [ "$SKIP_TEST" = true ]; then
+            sha=$SELECTED_SHA
+          elif [ -z "$sha" ]; then
+            echo "::error::no test deployment is recorded; wait for QA or select skip_test"
+            exit 1
+          elif [ -n "$SELECTED_SHA" ] && [ "$SELECTED_SHA" != "$sha" ]; then
+            echo "::error::the selected server SHA differs from the recorded QA server; select skip_test to use it"
+            exit 1
+          fi
+          if [ -n "$sha" ]; then
+            bash ci/candidate.sh working-server "$sha"
           fi
           issues=$(bash ci/test-stand.sh test-issues 2>/dev/null) || issues='?'
           python3 -I ci/test-stand.py report "$file" na "${issues//[[:space:]]/}" "$SKIP_TEST" "$GITHUB_STEP_SUMMARY"

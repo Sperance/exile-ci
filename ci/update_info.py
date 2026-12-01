@@ -36,7 +36,7 @@ def wire_constants():
     return int(api), int(rules), int(schema)
 
 
-def write(out, code, name, apk, notes, mandatory, commit=None):
+def write(out, code, name, apk, notes, mandatory, commit=None, qa_pair=None):
     api, rules, schema = wire_constants()
     with open(os.path.join(out, apk), "rb") as file:
         sha256 = hashlib.sha256(file.read()).hexdigest()
@@ -45,5 +45,7 @@ def write(out, code, name, apk, notes, mandatory, commit=None):
             "apk": apk, "size": size, "sha256": sha256, "notes": notes, "mandatory": mandatory}
     if commit:
         info["commit"] = commit
+    if qa_pair:
+        info["sourceCommit"], info["serverCommit"] = qa_pair
     with open(os.path.join(out, "update.json"), "w", encoding="utf-8", newline="\n") as file:
         file.write(json.dumps(info, ensure_ascii=False) + "\n")
