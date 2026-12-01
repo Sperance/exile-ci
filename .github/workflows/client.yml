@@ -871,6 +871,12 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: ./.github/actions/mongo
+      - name: Verify shared report queues
+        working-directory: src/backend
+        env:
+          MONGO_URI: mongodb://127.0.0.1:27017
+          MONGO_DB: scratch_report_matrix_${{ github.run_id }}_${{ github.run_attempt }}
+        run: bash ../../ci/quiet.sh report-matrix python3 -I ../../ci/report-matrix.py
       - name: Verify actual client and server contract
         working-directory: src
         run: bash ../ci/quiet.sh client-server python3 scripts/client_server_test.py
