@@ -924,7 +924,7 @@ jobs:
 
   # После зелёных проверок versionName без релиза публикуется: тег v<versionName> здесь с APK из `release-apk`, update.json и
   # заметками RELEASE_NOTES.md; карты R8 всех трёх вариантов (с проверкой pg_map_id по dex сборки) - в релиз того же тега приватного ExileForge, на коммите клиента. Затем - пост о версии
-  # в группу Telegram (telegram.yml).
+  # в очередь объявлений, которую проверяет Maintenance.
   # Пропущенные по фильтру проверки (core без изменений) релиз не держат; упавшие или отменённые - держат.
   release:
     # Пакеты магазинов собираются до публикации: сломанный вариант сборки не даёт выпустить версию в одном канале и не выпустить в другом
@@ -937,9 +937,9 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
     permissions:
       contents: write
-      # Запуск деплоя сервера (server.yml) и поста в Telegram (telegram.yml) после релиза
+      # Запуск деплоя сервера (server.yml) после релиза
       actions: write
-      # Права запускаемого workflow берутся из его файла: пакет образа в ghcr нужен server.yml, баннер в Pages - telegram.yml.
+      # Права запускаемого workflow берутся из его файла: пакет образа в ghcr нужен server.yml.
       # Свой job их не просит, а лишнее право на запись вызывающего запрещает GitHub при вызове этого workflow другим workflow.
     concurrency:
       group: release
@@ -1039,18 +1039,11 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
           APK: ${{ steps.files.outputs.apk }}
         run: |
+          pin=$(git -C src ls-tree "$SHA" backend | awk '$1 == "160000" {print $3}')
+          python3 ci/telegram/announcement.py enroll "$TAG" "$pin"
           sig=(); [ -s update.json.sig ] && sig=(update.json.sig)
           # player-release
           bash ci/retry.sh once gh release create "$TAG" "$APK" update.json "${sig[@]}" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "ExileForge ${TAG#v}" --notes-file RELEASE_NOTES.md --latest
-      # Пост с заметками в группу Telegram (telegram.yml). Не запустился или упал - релиз не держит (предупреждение со ссылкой): повторить можно через Release → telegram.
-      - if: steps.version.outputs.exists == 'false'
-        name: Announce in Telegram
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-          DISPATCH_WAIT_SOFT: '1'
-        run: bash ci/dispatch-wait.sh telegram.yml main -f tag="$TAG"
       # Прямой канал сервер узнаёт отчётом: релиз GitHub вышел, доля 1.0. Новый деплой сервера ещё идёт, поэтому отчёт
       # может не дойти (маршрута нет у прежнего сервера) - это предупреждение, отчёт повторит задача store-status (после выкладки и раз в 6 часов) в maintenance.yml.
       - if: steps.version.outputs.exists == 'false'

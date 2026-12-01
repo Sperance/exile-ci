@@ -558,7 +558,7 @@ jobs:
       group: deploy
       cancel-in-progress: false
     permissions:
-      # Тег server-deployed/<sha>
+      # Метки server-deployed/<sha> и выката для клиентского объявления
       contents: write
       packages: write
       # Запуск постов (telegram-important.yml, telegram-server-notes.yml)
@@ -718,6 +718,16 @@ jobs:
           if [ -z "$VERSION" ]; then
             bash ci/close-server-issues.sh Sperance/ExileForge server "$base" "$SHA"
           fi
+      - name: Mark the deploy for the client announcement
+        if: ${{ steps.client.outputs.ready == 'true' && inputs.version != '' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          ref="tags/server-release-deployed/v$VERSION"
+          bash ci/retry.sh idem gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/$ref" -f sha="$GITHUB_SHA" --silent \
+            || bash ci/retry.sh read gh api "repos/$GITHUB_REPOSITORY/git/ref/$ref" --silent
       # Новый текст IMPORTANT.md выложенного сервера - пост в тему «Важное» группы Telegram (telegram-important.yml); после выпуска клиента
       # заголовок несёт его версию. Выкат сервера без клиента - ещё и пост новых пунктов «[сервер]» заметок (telegram-server-notes.yml).
       - name: Announce the important news

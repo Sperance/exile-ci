@@ -1,0 +1,336 @@
+"""Допуск и доставка клиентского объявления. Git ref хранит состояние дольше прогона и кэша Actions."""
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from uuid import uuid4
+
+import post
+import net
+from rustore import IN_REVIEW, LIVE, RuStore, status_of
+from store_common import parse_time
+
+STATE_PREFIX = "refs/tags/telegram-state/"
+DEPLOY_PREFIX = "refs/tags/server-release-deployed/"
+TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
+OID = re.compile(r"[0-9a-f]{40}")
+HISTORY_START = parse_time("2026-11-07T23:08:55Z")
+SITE = "https://exileforge.ru/cabinet/updates/"
+
+
+class Hold(Exception):
+    pass
+
+
+def tag_name(tag):
+    if not TAG.fullmatch(tag):
+        raise Hold("expected a release tag vX.Y.Z")
+    return tag
+
+
+def positive(value):
+    return int(value) if re.fullmatch(r"[1-9][0-9]{0,18}", str(value)) else None
+
+
+def message_number(number, link, chat, topic):
+    direct = positive(number)
+    if number and direct is None:
+        raise Hold("invalid Telegram message number")
+    if not link:
+        return direct
+    base = f"https://t.me/{re.escape(chat.removeprefix('@'))}/"
+    for suffix in (rf"{topic}/([1-9][0-9]{{0,18}})", rf"([1-9][0-9]{{0,18}})\?thread={topic}"):
+        match = re.fullmatch(base + suffix, link)
+        if match:
+            from_link = int(match[1])
+            if direct and direct != from_link:
+                raise Hold("Telegram message number and link disagree")
+            return from_link
+    raise Hold("Telegram link must identify a message in the Updates topic")
+
+
+class Ledger:
+    def __init__(self, remote="origin"):
+        self.remote = remote
+
+    def refs(self, *patterns):
+        result = net.run(net.READ, ["git", "ls-remote", "--refs", self.remote, *patterns], capture_output=True, text=True)
+        if result.returncode:
+            raise Hold("Git refs could not be read")
+        return {ref: oid for oid, ref in map(str.split, result.stdout.splitlines())}
+
+    def tags(self):
+        return sorted((ref.removeprefix(STATE_PREFIX) for ref in self.refs(STATE_PREFIX + "*")), reverse=True)
+
+    def read(self, tag):
+        ref = STATE_PREFIX + tag_name(tag)
+        oid = self.refs(ref).get(ref)
+        if not oid:
+            return None, {}
+        result = net.run(net.READ, ["git", "fetch", "--no-tags", self.remote, ref], capture_output=True, text=True)
+        if result.returncode or self.git("rev-parse", "FETCH_HEAD").strip() != oid:
+            raise Hold("announcement state changed while being read")
+        record = json.loads(self.git("show", f"{oid}:state.json"))
+        if record.get("state") not in {"pending", "sending", "sent"} or record.get("tag") != tag:
+            raise Hold("announcement state is invalid")
+        return oid, record
+
+    @staticmethod
+    def git(*args, data=None):
+        result = subprocess.run(["git", "-c", "user.name=exile-ci", "-c", "user.email=actions@users.noreply.github.com",
+                                 "-c", "commit.gpgsign=false", *args], input=data, capture_output=True, text=True)
+        if result.returncode:
+            raise Hold("announcement state could not be read or written locally")
+        return result.stdout
+
+    def replace(self, tag, expected, record):
+        ref = STATE_PREFIX + tag_name(tag)
+        blob = self.git("hash-object", "-w", "--stdin", data=json.dumps(record)).strip()
+        tree = self.git("mktree", data=f"100644 blob {blob}\tstate.json\n").strip()
+        parent = ["-p", expected] if expected else []
+        commit = self.git("commit-tree", tree, *parent, "-m", f"Telegram state for {tag}").strip()
+        result = net.run(net.IDEMPOTENT, ["git", "push", f"--force-with-lease={ref}:{expected or ''}", self.remote,
+                                         f"{commit}:{ref}"], capture_output=True, text=True)
+        if result.returncode and self.refs(ref).get(ref) != commit:
+            return None
+        return commit
+
+
+def release_metadata(tag):
+    repository = os.environ["GITHUB_REPOSITORY"]
+    path = f"tags/{tag_name(tag)}" if tag else "latest"
+    try:
+        return net.get_json(f"https://api.github.com/repos/{repository}/releases/{path}", os.environ.get("GH_TOKEN"))
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+
+
+def enroll(ledger, tag, pin):
+    if not OID.fullmatch(pin):
+        raise Hold("invalid server pin for the release")
+    tag_name(tag)
+    if release_metadata(tag) is not None:
+        return
+    oid, record = ledger.read(tag)
+    if oid:
+        if record.get("state") != "pending" or record.get("server") != pin:
+            raise Hold("existing Telegram enrollment does not match the release")
+        return
+    if not ledger.replace(tag, None, {"tag": tag, "state": "pending", "server": pin}):
+        raise Hold("Telegram enrollment could not be saved")
+
+
+def website_has(tag):
+    page = net.fetch(SITE, timeout=12)
+    markers = (b'src="/cabinet/updates/updates.js"', b'id="archive-unavailable"')
+    if page.status != 200 or not all(marker in page.body for marker in markers):
+        return False
+    for source in ("archive.json", "feed.json"):
+        try:
+            records = net.get_json(SITE + source, timeout=12, delays=())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(records, list):
+            continue
+        for row in records:
+            if (isinstance(row, dict) and row.get("id") == tag and row.get("kind") == "game"
+                    and isinstance(row.get("body"), str) and row["body"].strip()):
+                try:
+                    if parse_time(row["date"]) >= HISTORY_START:
+                        return True
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    continue
+    return False
+
+
+def rustore_match(versions, name, code, known_id):
+    matches = []
+    for version in versions:
+        version_id = positive(version.get("versionId"))
+        version_name = version.get("versionName")
+        status = status_of(version)
+        store_code = str(version.get("versionCode"))
+        if (not version_id or (known_id and version_id != known_id) or status not in LIVE | IN_REVIEW):
+            continue
+        if ((store_code == str(code) and version_name == name)
+                or (store_code == "-1" and (version_name == name or (not version_name and known_id == version_id)))):
+            matches.append((version_id, status))
+    return matches[0] if len(matches) == 1 else (None, None)
+
+
+def confirmed_release(tag):
+    release = release_metadata(tag)
+    if not release or release.get("tag_name") != tag or release.get("draft") is not False or release.get("prerelease") is not False:
+        raise Hold("stable GitHub release is unavailable")
+    if parse_time(release["published_at"]) < HISTORY_START:
+        raise Hold("release is outside the public update history")
+    release_id = positive(release.get("id"))
+    notes = release.get("body")
+    if not release_id or not isinstance(notes, str) or not notes.strip():
+        raise Hold("release notes are unavailable")
+    update = next((a for a in release["assets"] if a["name"] == "update.json"), None)
+    if not update:
+        raise Hold("manifest for this release is unavailable")
+    manifest = net.get_json(update["browser_download_url"])
+    code = positive(manifest.get("versionCode"))
+    name = tag.removeprefix("v")
+    if not code or manifest.get("versionName") != name:
+        raise Hold("manifest does not match the release")
+    return release_id, notes, name, code
+
+
+def ready(ledger, versions, tag, mode, explicit_number):
+    oid, record = ledger.read(tag)
+    state = record.get("state")
+    saved_number = positive(record.get("message"))
+    if mode == "auto":
+        if state in {None, "sent"}:
+            return None
+        if state == "sending":
+            raise Hold("delivery is uncertain. Use the existing post number to edit it")
+    else:
+        if saved_number and explicit_number and explicit_number != saved_number:
+            raise Hold("Telegram number conflicts with the number stored for this release")
+        if not (explicit_number or saved_number):
+            raise Hold("provide the number or Updates topic link of the existing post")
+    release_id, notes, name, code = confirmed_release(tag)
+    if record.get("release", release_id) != release_id:
+        raise Hold("GitHub release identity has changed")
+    pin = record.get("server")
+    if pin and (not OID.fullmatch(pin) or not ledger.refs(DEPLOY_PREFIX + tag, f"refs/tags/server-deployed/{pin}")):
+        raise Hold("production deployment is not confirmed")
+    version_id, status = rustore_match(versions(), name, code, record.get("rustore"))
+    if not version_id:
+        raise Hold("RuStore could not confirm the exact release")
+    if state == "pending" and status in IN_REVIEW and not record.get("rustore"):
+        if not ledger.replace(tag, oid, dict(record, release=release_id, rustore=version_id)):
+            raise Hold("announcement state changed while binding the RuStore version")
+    if status not in LIVE:
+        raise Hold("the exact RuStore version is not ACTIVE or PUBLISHED")
+    if not website_has(tag):
+        raise Hold("the exact release is not available in the public update history")
+    return oid, dict(record, tag=tag, release=release_id, rustore=version_id), notes, explicit_number or saved_number
+
+
+def deliver(ledger, bot, candidate, mode, tag, chat, topic, banner, report):
+    oid, record, notes, number = candidate
+    text = post.compose(f"Обновление {tag.removeprefix('v')}", notes, SITE + "#" + tag)
+    content = {"text": text, "parse_mode": "HTML", "reply_markup": post.keyboard(),
+               "link_preview_options": {"url": banner, "prefer_large_media": True, "show_above_text": True}}
+    if mode == "auto" or record.get("state") == "pending":
+        reservation = dict(record, state="sending", attempt=uuid4().hex)
+        oid = ledger.replace(tag, oid, reservation)
+        if not oid:
+            raise Hold("another run changed the announcement state")
+    try:
+        if mode == "edit":
+            action = post.edit(bot, chat, number, content)
+        else:
+            message = bot.call("sendMessage", chat_id=chat, message_thread_id=topic, **content)
+            number = positive(message.get("message_id"))
+            if not number:
+                raise Hold("Telegram returned no message number. Delivery is uncertain")
+            action = "posted"
+    except (post.TelegramError, OSError, ValueError, KeyError) as error:
+        # Details may contain the Bot API URL. Only a safe outcome goes to the public run.
+        reason = "Telegram edit failed" if mode == "edit" else "delivery is uncertain. Use the existing post number to edit it"
+        raise Hold(reason) from error
+    report(f"{tag} · Telegram #{number} · {action}")
+    saved = {key: value for key, value in record.items() if key != "attempt"}
+    if not ledger.replace(tag, oid, dict(saved, state="sent", message=number)):
+        raise Hold("message number was returned but could not be saved. Use the number from this run")
+
+
+def report(line, warning=False):
+    print(f"::warning::{line}" if warning else line, flush=True)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as file:
+            print(f"- {line}", file=file)
+
+
+def versions_on_demand():
+    versions = None
+
+    def read():
+        nonlocal versions
+        if versions is None:
+            key_id = os.environ.get("RUSTORE_KEY_ID", "").strip()
+            private_key = os.environ.get("RUSTORE_PRIVATE_KEY", "").strip()
+            if not key_id or not private_key:
+                raise Hold("RuStore access is not configured")
+            # RuStore's release CLI writes provider response bodies to its encrypted log.
+            with redirect_stdout(StringIO()):
+                versions = RuStore(key_id, private_key, post.PACKAGE).versions()
+        return versions
+
+    return read
+
+
+def main(command, *args):
+    ledger = Ledger()
+    if command == "enroll":
+        enroll(ledger, *args)
+        return
+    if command == "queued":
+        return 0 if any(ledger.read(tag)[1].get("state") != "sent" for tag in ledger.tags()) else 3
+    mode, requested_tag = os.environ["ANNOUNCEMENT_MODE"], os.environ.get("TAG", "")
+    if mode not in {"auto", "edit"} or command not in {"select", "post"}:
+        raise Hold("invalid announcement command or mode")
+    if command == "post" and not requested_tag:
+        raise Hold("expected the tag selected before the banner deployment")
+    chat, topic = os.environ["TELEGRAM_CHAT"], int(os.environ["TELEGRAM_TOPIC"])
+    number = message_number(os.environ.get("MESSAGE_ID", ""), os.environ.get("MESSAGE_URL", ""), chat, topic)
+    if mode == "auto" and number:
+        raise Hold("automatic announcement does not accept a message number")
+    if requested_tag:
+        tags = [tag_name(requested_tag)]
+    elif mode == "auto":
+        tags = ledger.tags()
+    else:
+        tags = [tag_name((release_metadata("") or {}).get("tag_name", ""))]
+    versions = versions_on_demand()
+    if command == "post":
+        token, banner = os.environ["TELEGRAM_BOT_TOKEN"].strip(), os.environ["BANNER_URL"]
+        if not token:
+            raise Hold("Telegram bot is not configured")
+        try:
+            post.wait_for_image(banner)
+        except (post.TelegramError, OSError) as error:
+            raise Hold("banner is not available") from error
+    for tag in tags:
+        try:
+            candidate = ready(ledger, versions, tag, mode, number)
+            if candidate is None:
+                continue
+            if command == "select":
+                with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+                    print(f"tag={tag}", file=output)
+            else:
+                deliver(ledger, post.Bot(token), candidate, mode, tag, chat, topic, banner, report)
+            return
+        except Hold as error:
+            report(f"{tag} · {error}", warning=True)
+            if mode == "edit" or command == "post":
+                return 1
+        except Exception as error:
+            report(f"{tag} · announcement check failed ({type(error).__name__})", warning=True)
+            if mode == "edit" or command == "post":
+                return 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(*sys.argv[1:]))
+    except Hold as error:
+        report(str(error), warning=True)
+        sys.exit(1)
+    except Exception as error:
+        report(f"announcement failed ({type(error).__name__})", warning=True)
+        sys.exit(1)
