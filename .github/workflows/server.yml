@@ -113,6 +113,10 @@ on:
         description: 'deploy after a client release: the release went out without the test stand (Release -> client with skip_test), so the test balance is not carried to prod'
         type: boolean
         default: false
+      skip_telegram:
+        description: 'Do not post automatic Telegram notices for this manual deployment'
+        type: boolean
+        default: false
       caller:
         description: 'Marker of the run that waits for this one (ci/dispatch-wait.sh sets it); empty - started by hand'
         required: false
@@ -717,7 +721,7 @@ jobs:
       # Новый текст IMPORTANT.md выложенного сервера - пост в тему «Важное» группы Telegram (telegram-important.yml); после выпуска клиента
       # заголовок несёт его версию. Выкат сервера без клиента - ещё и пост новых пунктов «[сервер]» заметок (telegram-server-notes.yml).
       - name: Announce the important news
-        if: ${{ steps.client.outputs.ready == 'true' }}
+        if: ${{ steps.client.outputs.ready == 'true' && inputs.skip_telegram != true }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
