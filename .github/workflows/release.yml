@@ -22,7 +22,7 @@
 #                     сервера на тесте и в бою различается, - красный прогон, ответ сервера в зашифрованном артефакте balance-log;
 
 #   client-shots    - UI-тесты и картинки магазина (StoreShotsTest), без релиза (client.yml mode=shots);
-#   telegram        - пост о последнем релизе в тему «Обновления» группы Telegram заново (telegram.yml): пост той же версии правится;
+#   telegram        - правка существующего поста о последнем релизе в теме «Обновления» (telegram.yml);
 #   important       - пост IMPORTANT.md головы сервера в тему «Важное» (telegram-important.yml), если этот текст ещё не выходил;
 #   server-notes    - пост новых пунктов «[сервер]» заметок в тему «Обновления» заново (telegram-server-notes.yml): то, что не вышло при выкате сервера;
 #   preview         - ничего не выпускает: сводка накопленного в итоге прогона (баланс теста числами без значений - job preview-balance, заметки по разделам, текст «Важного», Issues к закрытию, вайпы,
@@ -44,7 +44,7 @@ on:
   workflow_dispatch:
     inputs:
       what:
-        description: 'server - deploy a checked server commit from the working history; server-rebuild - checks, image and deploy; client - cumulative release: version commit, checks, release, server deploy, balance of the test stand to prod (bump below); balance - only the balance and client texts of the test stand to prod; client-shots - UI tests and store images only; telegram - post the latest release to the Telegram group again; important - post the new IMPORTANT.md of the server; server-notes - post the new server note lines again; preview - summary of what the release would contain, nothing is released'
+        description: 'server - deploy a checked server commit from the working history; server-rebuild - checks, image and deploy; client - cumulative release: version commit, checks, release, server deploy, balance of the test stand to prod (bump below); balance - only the balance and client texts of the test stand to prod; client-shots - UI tests and store images only; telegram - edit the existing announcement of the latest release; important - post the new IMPORTANT.md of the server; server-notes - post the new server note lines again; preview - summary of what the release would contain, nothing is released'
         type: choice
         options: [ server, server-rebuild, client, balance, client-shots, telegram, important, server-notes, preview ]
         default: server
@@ -125,7 +125,7 @@ jobs:
             server)         bash ci/dispatch-wait.sh server.yml main -f mode=deploy -f sha="$SERVER_SHA" ;;
             server-rebuild) bash ci/dispatch-wait.sh server.yml main -f mode=rebuild -f sha="$SERVER_SHA" ;;
             client-shots)   bash ci/dispatch-wait.sh client.yml main -f mode=shots ;;
-            telegram)       bash ci/dispatch-wait.sh telegram.yml main ;;
+            telegram)       bash ci/dispatch-wait.sh telegram.yml main -f mode=edit ;;
             important)      bash ci/dispatch-wait.sh telegram-important.yml main ;;
             server-notes)   bash ci/dispatch-wait.sh telegram-server-notes.yml main ;;
             *) echo "::error::unknown choice '$WHAT'"; exit 1 ;;

@@ -1,14 +1,10 @@
 """Пост об обновлении в тему группы Telegram: заметки релиза (RELEASE_NOTES.md из тела релиза) с баннером крупным превью над
-текстом и кнопками RuStore, Google Play и APK. Пост не закрепляется: тема и так только для обновлений.
+текстом и кнопками RuStore и Google Play. Пост не закрепляется: тема и так только для обновлений.
 
 Текст по подразделам заметок (ci/notes.py): «Новое», «Изменения», «Исправления», блок «Уже в игре» (пункты с меткой «[сервер]»: их
 сервер уже выложил) и «Техническое» последним. Не влезает в лимит - пункты уходят с конца, так что «Техническое» первым.
 
-Повтор без дублей: номер поста версии хранится в файле состояния (кэш Actions по тегу) - есть номер, пост правится, а не выходит
-снова. Сбой - предупреждение в журнале и код 0: релиз уже вышел, пост повторяет ручной запуск (Release → telegram).
-Окружение: TELEGRAM_BOT_TOKEN (секрет), TELEGRAM_CHAT (@группа), TELEGRAM_TOPIC (номер темы - последнее число ссылки t.me/группа/N),
-GITHUB_SERVER_URL и GITHUB_REPOSITORY (их ставит Actions).
-Использование: python3 post.py <тег> <файл заметок> <URL баннера> <файл состояния> [номер поста в теме]
+Готовность, отправка и повторы клиентских объявлений - ci/telegram/announcement.py.
 """
 import html
 import json
@@ -90,14 +86,14 @@ def units(parsed):
 
 def compose(header, notes_text, release_url):
     """Текст поста. Обязательность - сразу под заголовком; не влезает в лимит - абзацы с конца уходят (пустой заголовок подраздела тоже),
-    внизу ссылка на релиз."""
+    последняя строка всегда ведёт на запись сайта."""
     parsed = release_notes.parse(notes_text)
     mandatory = any(MANDATORY.match(i) for i in parsed.all_items())
     head = [f"<b>{html.escape(header)}</b>"] + (["❗ <b>Обновление обязательное</b>"] if mandatory else [])
-    more = f'<a href="{release_url}">Все изменения</a>'
+    more = f'<a href="{html.escape(release_url)}">Все изменения</a>'
     body = units(parsed)
 
-    text = "\n\n".join(head + [t for _, t in body])
+    text = "\n\n".join(head + [t for _, t in body] + [more])
     while text_length(text) > LIMIT and body:
         body = body[:-1]
         while body and body[-1][0] == "title":
@@ -106,11 +102,10 @@ def compose(header, notes_text, release_url):
     return text
 
 
-def keyboard(apk_url):
+def keyboard():
     return {"inline_keyboard": [
         [{"text": "RuStore", "url": f"https://www.rustore.ru/catalog/app/{PACKAGE}"},
          {"text": "Google Play", "url": f"https://play.google.com/store/apps/details?id={PACKAGE}"}],
-        [{"text": "Скачать APK", "url": apk_url}],
     ]}
 
 
@@ -152,55 +147,11 @@ def wait_for_image(url, timeout=180):
         time.sleep(10)
 
 
-def publish(bot, chat, topic, content, known_id, remember):
-    """Правит пост known_id, если он есть и не удалён, иначе отправляет новый (его номер уходит в remember). Возвращает итог."""
-    if known_id:
-        try:
-            bot.call("editMessageText", chat_id=chat, message_id=known_id, **content)
-            return "edited"
-        except TelegramError as e:
-            if "message is not modified" in str(e):
-                return "unchanged"
-            if "message to edit not found" not in str(e):
-                raise
-    remember(bot.call("sendMessage", chat_id=chat, message_thread_id=topic, **content)["message_id"])
-    return "posted"
-
-
-def main(tag, notes_file, banner_url, state_file, message_id=""):
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-    if not token:
-        print("::warning::TELEGRAM_BOT_TOKEN is not set: no Telegram post")
-        return
-    releases = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/releases"
-    with open(notes_file, encoding="utf-8") as f:
-        text = compose(f"Обновление {tag.removeprefix('v')}", f.read(), f"{releases}/tag/{tag}")
-    content = {
-        "text": text,
-        "parse_mode": "HTML",
-        "link_preview_options": {"url": banner_url, "prefer_large_media": True, "show_above_text": True},
-        "reply_markup": keyboard(f"{releases}/download/{tag}/ExileForge-{tag}.apk"),
-    }
-
-    def remember(new_id):
-        with open(state_file, "w") as f:
-            json.dump({"message_id": new_id}, f)
-
-    # Номер, заданный вручную, - пост этой версии, что уже есть в теме: его правим и запоминаем
-    known_id = int(message_id) if message_id else None
-    if known_id:
-        remember(known_id)
-    elif os.path.exists(state_file):
-        with open(state_file) as f:
-            known_id = json.load(f)["message_id"]
+def edit(bot, chat, message_id, content):
     try:
-        wait_for_image(banner_url)
-        result = publish(Bot(token), os.environ["TELEGRAM_CHAT"], int(os.environ["TELEGRAM_TOPIC"]), content, known_id, remember)
-    except TelegramError as e:
-        print(f"::warning::Telegram post of {tag} failed: {e}. Repeat: Release → telegram")
-        return
-    print(f"telegram: {result} {tag}, {text_length(text)} of {LIMIT} characters")
-
-
-if __name__ == "__main__":
-    main(*sys.argv[1:6])
+        bot.call("editMessageText", chat_id=chat, message_id=message_id, **content)
+        return "edited"
+    except TelegramError as error:
+        if "message is not modified" in str(error):
+            return "unchanged"
+        raise

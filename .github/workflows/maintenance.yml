@@ -10,6 +10,7 @@
 #
 # Задача store-status:
 # Состояние каналов выкладки клиента: раз в 6 часов (расписание ниже) и один раз после выкладки выпуска опрашивает Google Play и RuStore и шлёт серверу по отчёту на каждый активный канал
+# На плановых и вручную запущенных store-status отдельная задача проверяет очередь объявлений Telegram.
 # (POST admin/release/channels, ChannelStatusReport; сервер сам поднимает минимальную ревизию, когда сборка у всех каналов раздана
 # целиком сутки). Прямой канал отчитывается по последнему релизу этого репозитория. Канал без ключей магазина пропускается, как будто
 # его нет; без SERVER_URL и RELEASE_STATUS_TOKEN прогон красный: экран «Версии» в игре остаётся без данных.
@@ -162,6 +163,29 @@ jobs:
         uses: ./.github/actions/upload-log
         with:
           name: store-status-log
+
+  telegram:
+    needs: store-status
+    # Запуск из прогона release ждёт только отчёты каналов. По расписанию и при ручном толчке запускается также очередь Telegram.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.task == 'store-status' && inputs.caller == '')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Check pending announcements
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          code=0
+          python3 ci/telegram/announcement.py queued || code=$?
+          if [ "$code" = 3 ]; then exit 0; fi
+          if [ "$code" != 0 ]; then exit "$code"; fi
+          bash ci/dispatch-wait.sh telegram.yml main -f mode=auto
 
   cleanup:
     if: ${{ (github.event_name == 'schedule' && github.event.schedule == '43 2 * * *') || (github.event_name == 'workflow_dispatch' && inputs.task == 'cleanup') }}
