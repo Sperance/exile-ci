@@ -1,0 +1,103 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).with_name("report-relay.sh")
+CURL = """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args[-1].endswith("/static/index.json"):
+    print(json.dumps({"commit": os.environ["MANIFEST_SHA"]}))
+    sys.exit(0)
+payload = json.loads(args[args.index("--data") + 1])
+stand = "test" if args[-1].startswith("https://test.example/") else "prod"
+role = payload.get("moderation", {}).get("role", payload["op"])
+assert "Authorization: Bearer fixture-key" in args
+if role != "CHANGED":
+    query = payload["moderation"]["query"]
+    assert query["limit"] == 0 and query["counts"] and len(query["author"]) == 24
+    assert payload["op"] == "MODERATE" and "change" not in payload["moderation"]
+with open(os.environ["CALLS"], "a") as out:
+    print(stand, role, file=out)
+data = {"refusal": "AUTH_003"} if role == "USER" else {"queue": {"counts": {}}}
+status, body = json.loads(os.environ["REPLIES"]).get(stand + "/" + role, [200, {"success": True, "data": data}])
+Path(args[args.index("-o") + 1]).write_text(json.dumps(body))
+print(status, end="")
+"""
+
+
+class ReportRelayTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        for name, stub in (("curl", CURL), ("sleep", "#!/bin/sh\nexit 0\n")):
+            path = self.root / name
+            path.write_text(stub)
+            path.chmod(0o700)
+        self.calls = self.root / "requests"
+        self.checkout = self.root / "server"
+        self.manifest_sha = ""
+
+    def run_probe(self, replies=None, allow_legacy=False, token="fixture-key"):
+        self.calls.write_text("")
+        command = ["bash", str(SCRIPT), "https://prod.example", "https://test.example"]
+        if allow_legacy:
+            command.append(str(self.checkout))
+        env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", REPORTS_RELAY_TOKEN=token,
+                   CALLS=str(self.calls), REPLIES=json.dumps(replies or {}), MANIFEST_SHA=self.manifest_sha)
+        return subprocess.run(command, env=env, capture_output=True, text=True)
+
+    def test_each_stand_and_role(self):
+        outcome = self.run_probe()
+        self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
+        self.assertEqual(self.calls.read_text().splitlines(),
+                         ["test MODERATOR", "test ADMIN", "test USER", "prod MODERATOR", "prod ADMIN", "prod USER"])
+
+    def test_require_a_queue_and_deny_players(self):
+        for role, status, body in (
+            ("ADMIN", 200, {"success": True, "data": {}}),
+            ("ADMIN", 200, {"success": True, "data": {"refusal": "AUTH_003"}}),
+            ("ADMIN", 200, {"success": True, "data": {"queue": {"counts": {}, "page": {"items": ["private"]}}}}),
+            ("MODERATOR", 401, {"success": False, "error": {"errorCode": "RQ_002"}}),
+            ("MODERATOR", 403, {"success": False, "error": {"errorCode": "RQ_001"}}),
+            ("USER", 200, {"success": True, "data": {"queue": {"counts": {}}}}),
+        ):
+            with self.subTest(role=role, status=status, body=body):
+                outcome = self.run_probe({"prod/" + role: [status, body]}, allow_legacy=True)
+                self.assertNotEqual(outcome.returncode, 0)
+                self.assertNotIn("private", outcome.stdout + outcome.stderr)
+        self.assertNotEqual(self.run_probe(token="").returncode, 0)
+        self.assertEqual(self.calls.read_text(), "")
+
+    def test_only_the_known_older_authenticated_prod_can_wait_for_its_release(self):
+        self.checkout.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(self.checkout), *args], text=True).strip()
+
+        git("init", "-q")
+        source = self.checkout / "src/main/kotlin/ru/descend/exileforge/features"
+        wire = source / "data/bugReport/RelayWire.kt"
+        wire.parent.mkdir(parents=True)
+        wire.touch()
+        git("add", ".")
+        git("-c", "user.name=Tests", "-c", "user.email=t@example.invalid", "commit", "-qm", "legacy")
+        self.manifest_sha = git("rev-parse", "HEAD")
+        old = {"prod/MODERATOR": [400, {"success": False, "error": {"errorCode": "SP_100"}}]}
+        self.assertEqual(self.run_probe(old, allow_legacy=True).returncode, 0)
+        self.assertNotEqual(self.run_probe(old).returncode, 0)
+        denied = [401, {"success": False, "error": {"errorCode": "RQ_002"}}]
+        self.assertNotEqual(self.run_probe(dict(old, **{"prod/CHANGED": denied}), allow_legacy=True).returncode, 0)
+
+        modern = source / "logic/feedback/ReportModeration.kt"
+        modern.parent.mkdir(parents=True)
+        modern.touch()
+        git("add", ".")
+        git("-c", "user.name=Tests", "-c", "user.email=t@example.invalid", "commit", "-qm", "modern")
+        self.manifest_sha = git("rev-parse", "HEAD")
+        self.assertNotEqual(self.run_probe(old, allow_legacy=True).returncode, 0)

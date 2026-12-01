@@ -645,32 +645,6 @@ jobs:
           cat "$PUBLIC_NOTES" 2>/dev/null || true
           exit $code
 
-      # Ключ релея отчётов уходит боевому серверу третьим словом stdin: без него релей на бое выключен (RQ_001 - «очередь отчётов
-      # на этом сервере недоступна»), тест-стенд шлёт запись очереди на бой и получает отказ - отчёт, поданный с теста, теряется.
-      # Проверка боевым ключом: ответ с кодом RQ_/BUG_ значит, что маршрут релея на бое есть (RQ_001 - ключ ещё не задан, его как раз
-      # и ставит этот шаг; BUG_004 - ключ принят, записи №1 нет), RQ_002 - ключ отвергнут, тогда в сервер уходит `-` и бой остаётся без релея.
-      - name: The report relay answers this key
-        id: relay
-        env:
-          SERVER_URL: ${{ vars.SERVER_URL }}
-          REPORTS_RELAY_TOKEN: ${{ secrets.REPORTS_RELAY_TOKEN }}
-        run: |
-          if [[ -z $REPORTS_RELAY_TOKEN ]]; then
-            echo "relay=-" >> "$GITHUB_OUTPUT"
-            echo "- релей отчётов: ключ не задан, тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          body=$(bash ci/retry.sh read curl -sS --max-time 20 -X POST -H "Authorization: Bearer $REPORTS_RELAY_TOKEN" -H 'Content-Type: application/json' \
-            -d '{"op":"ISSUE","number":1}' "${SERVER_URL%/}/api/v1/reports-relay" || true)
-          if printf '%s' "$body" | grep -qE '"errorCode":"(RQ_|BUG_)'; then
-            echo "relay=$REPORTS_RELAY_TOKEN" >> "$GITHUB_OUTPUT"
-            echo "- релей отчётов: бой принимает ключ" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "relay=-" >> "$GITHUB_OUTPUT"
-            echo "::warning::the prod server does not accept the report relay key: the test stand keeps its own report queue"
-            echo "- релей отчётов: **бой не принимает ключ** — тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
       - name: Update the server on the VPS
         if: ${{ steps.client.outputs.ready == 'true' }}
         env:
@@ -678,12 +652,13 @@ jobs:
           KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           GH_ISSUES_TOKEN: ${{ secrets.GH_ISSUES_TOKEN }}
           REPORTS_WORK_TOKEN: ${{ secrets.REPORTS_WORK_TOKEN }}
-          REPORTS_RELAY_TOKEN: ${{ steps.relay.outputs.relay }}
+          REPORTS_RELAY_TOKEN: ${{ secrets.REPORTS_RELAY_TOKEN }}
           GOOGLE_WEB_CLIENT_ID: ${{ vars.GOOGLE_WEB_CLIENT_ID }}
           DIGEST: ${{ steps.image.outputs.digest }}
           IMAGE_SHA: ${{ steps.image.outputs.sha }}
           VPS_HOST_KEY: ${{ vars.VPS_HOST_KEY }}
         run: |
+          [[ -n $REPORTS_RELAY_TOKEN && $REPORTS_RELAY_TOKEN != - ]] || { echo "::error::Report relay key is missing"; exit 1; }
           [[ $GOOGLE_WEB_CLIENT_ID =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::the GOOGLE_WEB_CLIENT_ID variable is empty or malformed: the stand would start without the Google sign-in"; exit 1; }
           [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no image digest to deploy"; exit 1; }
           [[ $IMAGE_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit of the image to deploy"; exit 1; }
@@ -700,6 +675,13 @@ jobs:
         env:
           SERVER_URL: ${{ vars.SERVER_URL }}
         run: bash ci/google-client.sh "$SERVER_URL"
+      - name: Verify report moderation on both stands
+        if: ${{ steps.client.outputs.ready == 'true' }}
+        env:
+          SERVER_URL: ${{ vars.SERVER_URL }}
+          TEST_SERVER_URL: ${{ vars.TEST_SERVER_URL }}
+          REPORTS_RELAY_TOKEN: ${{ secrets.REPORTS_RELAY_TOKEN }}
+        run: bash ci/report-relay.sh "$SERVER_URL" "$TEST_SERVER_URL"
       # Отметка выката и Issues серверных коммитов: диапазон - от ближайшего выкаченного предка (тег server-deployed/<sha>) до этого
       # коммита. Прошлый выкат считается до новой отметки. Issues закрывает только выкат сервера без клиента: при выпуске клиента их
       # закрывает job `release` client.yml (метка версии). Нет отметки прошлого выката - Issues не закрываются, отметка ставится.
@@ -818,30 +800,6 @@ jobs:
           [[ -n $HOST && -n $KEY ]] || { echo "::error::DEPLOY_HOST or DEPLOY_SSH_KEY_TEST is not set"; exit 1; }
           install -m 600 /dev/null "$RUNNER_TEMP/key" && printf '%s\n' "$KEY" > "$RUNNER_TEMP/key"
           VPS_HOST=$HOST VPS_KEY_FILE="$RUNNER_TEMP/key" bash ci/stand-files.sh send server
-      # Ключ релея отчётов бой может не принимать (релей живёт на бое, и боевой образ бывает старше маршрута). Проверка - настоящим ключом:
-      # ответ с кодом RQ_/BUG_ значит релей живой, AUTH_/RQ_002 - ключ отвергнут. Отвергнут - в третье слово stdin уходит `-`,
-      # и update.sh очищает ключ: тест ведёт свою очередь отчётов, проверки не слепнут. Сторож - job health в vps.yml.
-      - name: The report relay answers this key
-        id: relay
-        env:
-          SERVER_URL: ${{ vars.SERVER_URL }}
-          REPORTS_RELAY_TOKEN: ${{ secrets.REPORTS_RELAY_TOKEN }}
-        run: |
-          if [[ -z $REPORTS_RELAY_TOKEN ]]; then
-            echo "relay=-" >> "$GITHUB_OUTPUT"
-            echo "- релей отчётов: ключ не задан, тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          body=$(bash ci/retry.sh read curl -sS --max-time 20 -X POST -H "Authorization: Bearer $REPORTS_RELAY_TOKEN" -H 'Content-Type: application/json' \
-            -d '{"op":"ISSUE","number":1}' "${SERVER_URL%/}/api/v1/reports-relay" || true)
-          if printf '%s' "$body" | grep -qE '"errorCode":"(RQ_|BUG_)'; then
-            echo "relay=$REPORTS_RELAY_TOKEN" >> "$GITHUB_OUTPUT"
-            echo "- релей отчётов: бой принимает ключ" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "relay=-" >> "$GITHUB_OUTPUT"
-            echo "::warning::the prod server does not accept the report relay key: the test stand keeps its own report queue"
-            echo "- релей отчётов: **бой не принимает ключ** — тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
-          fi
       - name: Update the test server on the VPS
         env:
           HOST: ${{ secrets.DEPLOY_HOST }}
@@ -849,13 +807,14 @@ jobs:
           GH_ISSUES_TOKEN: ${{ secrets.GH_ISSUES_TOKEN }}
           REPORTS_WORK_TOKEN: ${{ secrets.REPORTS_WORK_TOKEN }}
           REPORTS_READ_TOKEN: ${{ secrets.REPORTS_READ_TOKEN }}
-          REPORTS_RELAY_TOKEN: ${{ steps.relay.outputs.relay }}
+          REPORTS_RELAY_TOKEN: ${{ secrets.REPORTS_RELAY_TOKEN }}
           GOOGLE_WEB_CLIENT_ID: ${{ vars.GOOGLE_WEB_CLIENT_ID }}
           DIGEST: ${{ steps.image.outputs.digest }}
           IMAGE_SHA: ${{ steps.image.outputs.sha }}
           TEST_VERSION: ${{ steps.version.outputs.name }}
           VPS_HOST_KEY: ${{ vars.VPS_HOST_KEY }}
         run: |
+          [[ -n $REPORTS_RELAY_TOKEN && $REPORTS_RELAY_TOKEN != - ]] || { echo "::error::Report relay key is missing"; exit 1; }
           [[ -n $HOST && -n $KEY ]] || { echo "::error::DEPLOY_HOST or DEPLOY_SSH_KEY_TEST is not set"; exit 1; }
           [[ -z $REPORTS_READ_TOKEN || $REPORTS_READ_TOKEN == - || $REPORTS_READ_TOKEN =~ ^[a-f0-9]{64}$ ]] || { echo "::error::malformed test REPORTS_READ_TOKEN"; exit 1; }
           [[ $GOOGLE_WEB_CLIENT_ID =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::the GOOGLE_WEB_CLIENT_ID variable is empty or malformed: the stand would start without the Google sign-in"; exit 1; }
@@ -872,6 +831,12 @@ jobs:
             printf '%s\n%s\n%s\n%s\n%s\n' "$GH_ISSUES_TOKEN" "$REPORTS_WORK_TOKEN" "$REPORTS_RELAY_TOKEN" "$GOOGLE_WEB_CLIENT_ID" "$REPORTS_READ_TOKEN" | VPS_HOST=$HOST VPS_KEY_FILE="$RUNNER_TEMP/key" bash ci/quiet.sh deploy-test-legacy \
               bash ci/vps-ssh.sh "deploy $IMAGE_SHA $DIGEST"
           fi
+      - name: Verify report moderation on both stands
+        env:
+          SERVER_URL: ${{ vars.SERVER_URL }}
+          TEST_SERVER_URL: ${{ vars.TEST_SERVER_URL }}
+          REPORTS_RELAY_TOKEN: ${{ secrets.REPORTS_RELAY_TOKEN }}
+        run: bash ci/report-relay.sh "$SERVER_URL" "$TEST_SERVER_URL" server
       # Тест отдаёт Google-клиента: без него клиент молча прячет строку «Войти через Google».
       - name: Google client id on the test stand
         env:
