@@ -18,13 +18,21 @@ payload = json.loads(args[args.index("--data") + 1])
 stand = "test" if args[-1].startswith("https://test.example/") else "prod"
 role = payload.get("moderation", {}).get("role", payload["op"])
 assert "Authorization: Bearer fixture-key" in args
-if role != "CHANGED":
+shared = payload.get("moderation", {}).get("checkQueue") is True
+if shared:
+    assert set(payload["moderation"]) == {"actor", "role", "checkQueue"}
+    assert payload["op"] == "MODERATE" and len(payload["moderation"]["actor"]) == 24
+elif role != "CHANGED":
     query = payload["moderation"]["query"]
     assert query["limit"] == 0 and query["counts"] and len(query["author"]) == 24
     assert payload["op"] == "MODERATE" and "change" not in payload["moderation"]
+data = {"flag": True} if shared else {"queue": {"counts": {}}}
+if role == "USER":
+    data = {"refusal": "AUTH_003"}
+if shared:
+    role = "shared/" + role
 with open(os.environ["CALLS"], "a") as out:
     print(stand, role, file=out)
-data = {"refusal": "AUTH_003"} if role == "USER" else {"queue": {"counts": {}}}
 status, body = json.loads(os.environ["REPLIES"]).get(stand + "/" + role, [200, {"success": True, "data": data}])
 Path(args[args.index("-o") + 1]).write_text(json.dumps(body))
 print(status, end="")
@@ -57,7 +65,8 @@ class ReportRelayTest(unittest.TestCase):
         outcome = self.run_probe()
         self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
         self.assertEqual(self.calls.read_text().splitlines(),
-                         ["test MODERATOR", "test ADMIN", "test USER", "prod MODERATOR", "prod ADMIN", "prod USER"])
+                         [f"{stand} {scope}{role}" for scope in ("", "shared/")
+                          for stand in ("test", "prod") for role in ("MODERATOR", "ADMIN", "USER")])
 
     def test_require_a_queue_and_deny_players(self):
         for role, status, body in (
@@ -75,6 +84,19 @@ class ReportRelayTest(unittest.TestCase):
         self.assertNotEqual(self.run_probe(token="").returncode, 0)
         self.assertEqual(self.calls.read_text(), "")
 
+    def test_both_outbound_paths_must_confirm_the_shared_queue(self):
+        for stand, role, data in (
+            ("prod", "ADMIN", {"queue": {"counts": {}}}),
+            ("test", "MODERATOR", {"flag": False}),
+            ("test", "ADMIN", {"flag": "true"}),
+            ("prod", "USER", {"flag": True}),
+        ):
+            with self.subTest(stand=stand, role=role, data=data):
+                reply = [200, {"success": True, "data": data}]
+                outcome = self.run_probe({f"{stand}/shared/{role}": reply})
+                self.assertNotEqual(outcome.returncode, 0)
+                self.assertIn(f"Shared report queue from {stand} failed for {role}", outcome.stdout)
+
     def test_only_the_known_older_authenticated_prod_can_wait_for_its_release(self):
         self.checkout.mkdir()
         def git(*args):
@@ -89,7 +111,10 @@ class ReportRelayTest(unittest.TestCase):
         git("-c", "user.name=Tests", "-c", "user.email=t@example.invalid", "commit", "-qm", "legacy")
         self.manifest_sha = git("rev-parse", "HEAD")
         old = {"prod/MODERATOR": [400, {"success": False, "error": {"errorCode": "SP_100"}}]}
-        self.assertEqual(self.run_probe(old, allow_legacy=True).returncode, 0)
+        legacy = self.run_probe(old, allow_legacy=True)
+        self.assertEqual(legacy.returncode, 0)
+        self.assertIn("Only local test moderation was checked", legacy.stdout)
+        self.assertNotIn("shared/", self.calls.read_text())
         self.assertNotEqual(self.run_probe(old).returncode, 0)
         denied = [401, {"success": False, "error": {"errorCode": "RQ_002"}}]
         self.assertNotEqual(self.run_probe(dict(old, **{"prod/CHANGED": denied}), allow_legacy=True).returncode, 0)
