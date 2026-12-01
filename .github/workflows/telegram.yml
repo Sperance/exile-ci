@@ -7,10 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'edit an existing announcement, or check the pending releases (used by Maintenance)'
+        description: 'edit a verified existing announcement, or check pending releases (Maintenance); legacy requests are skipped'
         type: choice
-        options: [ edit, auto ]
-        default: edit
+        options: [ legacy, edit, auto ]
+        default: legacy
       tag:
         description: 'release tag, e.g. v0.26.1; empty - latest for edit, pending queue for auto'
         required: false
@@ -35,7 +35,7 @@ permissions:
 
 jobs:
   post:
-    if: ${{ github.ref == 'refs/heads/main' }}
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.mode == 'edit' || inputs.mode == 'auto') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:

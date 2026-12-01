@@ -1,12 +1,17 @@
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "telegram"))
 import announcement as a
@@ -17,8 +22,16 @@ TAG = "v0.27.0"
 PIN = "a" * 40
 CHAT = "@exileforge"
 TOPIC = 3
+CHAT_ID = -10042
 PAGE = b'<script src="/cabinet/updates/updates.js"></script><p id="archive-unavailable"></p>'
 ROW = {"id": TAG, "kind": "game", "date": "2026-12-01T00:00:00Z", "body": "Заметки"}
+INTENT = {"name": a.INTENT_ASSET, "browser_download_url": "https://release.example/telegram-announcement.json"}
+VERIFIED_MESSAGE = {"message_id": 64, "message_thread_id": TOPIC, "chat": {"id": CHAT_ID, "username": "exileforge"}}
+
+
+def bot_refusal(code, envelope=None):
+    reply = {"ok": False, "error_code": code, "parameters": {"retry_after": 1}} if envelope is None else envelope
+    return urllib.error.HTTPError("https://bot.example", code, "", {}, BytesIO(json.dumps(reply).encode()))
 
 
 def version(code=500, name=TAG[1:], status="ACTIVE", version_id=80):
@@ -71,15 +84,52 @@ class AnnouncementTests(unittest.TestCase):
 
     def test_old_tag_and_legacy_auto_do_not_open_the_store(self):
         old = "v4.9.2"
-        with patch.object(a, "release_metadata", return_value={"tag_name": old, "draft": False, "prerelease": False,
-                                                              "published_at": "2025-01-01T00:00:00Z"}):
-            with self.assertRaisesRegex(a.Hold, "outside"):
-                a.confirmed_release(old)
+        release = {"tag_name": old, "draft": False, "prerelease": False, "published_at": "2025-01-01T00:00:00Z"}
+        with self.assertRaisesRegex(a.Hold, "outside"):
+            a.confirmed_release(release, old)
         ledger = Mock()
         ledger.read.return_value = None, {}
         versions = Mock()
-        self.assertIsNone(a.ready(ledger, versions, old, "auto", None))
+        with patch.object(a, "release_metadata", return_value=release):
+            self.assertIsNone(a.ready(ledger, versions, old, "auto", None, CHAT, TOPIC))
         versions.assert_not_called()
+        ledger.replace.assert_not_called()
+
+    def test_legacy_dispatch_without_mode_is_a_no_op(self):
+        with patch.dict(os.environ, {"TAG": TAG, "ANNOUNCEMENT_MODE": ""}), patch.object(a, "release_metadata") as release, \
+                patch.object(a, "Ledger") as ledger, patch.object(a, "report") as report:
+            self.assertIsNone(a.main("select"))
+            report.assert_called_once()
+            self.assertIn("without an explicit", report.call_args.args[0])
+            release.assert_not_called()
+            ledger.return_value.read.assert_not_called()
+
+    def test_release_step_continues_after_enrollment_preparation_failure(self):
+        workflow = yaml.safe_load(Path(".github/workflows/client.yml").read_text())
+        publish = next(step["run"] for step in workflow["jobs"]["release"]["steps"] if step.get("name") == "Publish release")
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "ci").mkdir()
+            (root / "ci/retry.sh").write_text('printf "%s\n" "$@" > released.txt\n')
+            python = root / "python3"
+            python.write_text("#!/bin/sh\nexit 7\n")
+            python.chmod(0o755)
+            git = root / "git"
+            git.write_text(f"#!/bin/sh\nprintf '160000 commit {PIN}\\tbackend\\n'\n")
+            git.chmod(0o755)
+            env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", TAG=TAG, SHA=PIN, APK="game.apk",
+                       GITHUB_REPOSITORY="fixture/repo", GITHUB_SHA=PIN)
+            result = subprocess.run(["bash", "-eo", "pipefail", "-c", publish], cwd=root, env=env, check=True, capture_output=True, text=True)
+            self.assertIn("Telegram enrollment could not be prepared", result.stdout)
+            args = (root / "released.txt").read_text().splitlines()
+            self.assertEqual(args[:6], ["once", "gh", "release", "create", TAG, "game.apk"])
+            self.assertNotIn(a.INTENT_ASSET, args)
+
+    def test_a_proxy_error_does_not_prove_the_send_was_refused(self):
+        with patch.object(post.net, "fetch", side_effect=bot_refusal(403, {"error": "proxy"})):
+            with self.assertRaises(post.TelegramError) as failure:
+                post.Bot("fixture").call("sendMessage")
+        self.assertNotIsInstance(failure.exception, post.TelegramRefused)
 
 
 class LedgerTests(unittest.TestCase):
@@ -93,21 +143,26 @@ class LedgerTests(unittest.TestCase):
         subprocess.run(["git", "init", "--quiet", str(local)], check=True)
         os.chdir(local)
         self.ledger = a.Ledger(str(remote))
-        self.pending = {"tag": TAG, "server": PIN, "state": "pending"}
-        with patch.object(a, "release_metadata", return_value=None):
-            a.enroll(self.ledger, TAG, PIN)
-        self.assertEqual(self.ledger.tags(), [TAG])
+        self.pending = {"tag": TAG, "server": PIN, "state": "pending", "release": 90}
+        self.assertIsNotNone(self.ledger.replace(TAG, None, self.pending))
+
+    def mark_deployed(self):
+        ref = a.DEPLOY_PREFIX + TAG
+        self.ledger.git("update-ref", ref, self.ledger.read(TAG)[0])
+        a.net.run(a.net.ONCE, ["git", "push", self.ledger.remote, ref], capture_output=True, check=True)
 
     def test_compare_and_swap_lets_only_one_concurrent_claim_through(self):
         oid, pending = self.ledger.read(TAG)
 
         def claim(attempt):
+            self.ledger.protect(TAG, oid)
             return self.ledger.replace(TAG, oid, dict(pending, state="sending", attempt=attempt))
 
         with ThreadPoolExecutor(2) as competing:
             claims = list(competing.map(claim, ("first", "second")))
         self.assertEqual(sum(value is not None for value in claims), 1)
         self.assertEqual(self.ledger.read(TAG)[1]["state"], "sending")
+        self.assertEqual(self.ledger.refs(a.ATTEMPT_PREFIX + TAG), {a.ATTEMPT_PREFIX + TAG: oid})
 
     def test_lost_git_response_is_reconciled(self):
         oid, pending = self.ledger.read(TAG)
@@ -122,13 +177,16 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(self.ledger.read(TAG)[0], commit)
 
     def test_dry_workflow_checks_both_gates_and_sends_one_post(self):
-        self.ledger.git("update-ref", a.DEPLOY_PREFIX + TAG, self.ledger.read(TAG)[0])
-        a.net.run(a.net.ONCE, ["git", "push", self.ledger.remote, a.DEPLOY_PREFIX + TAG], capture_output=True, check=True)
+        self.mark_deployed()
+        state_ref = a.STATE_PREFIX + TAG
+        a.net.run(a.net.ONCE, ["git", "push", self.ledger.remote, f":{state_ref}"], capture_output=True, check=True)
         update = "https://release.example/update.json"
         banner = "https://banner.example/img"
         release = {"tag_name": TAG, "draft": False, "prerelease": False, "published_at": ROW["date"],
-                   "id": 90, "body": "### Новое\n- Заметки", "assets": [{"name": "update.json", "browser_download_url": update}]}
+                   "id": 90, "body": "### Новое\n- Заметки", "assets": [INTENT, {"name": "update.json", "browser_download_url": update}]}
         data = {"https://api.github.com/repos/test/fixture/releases/tags/" + TAG: release, a.SITE + "archive.json": [],
+                "https://api.github.com/repos/test/fixture/releases?per_page=100&page=1": [release],
+                INTENT["browser_download_url"]: a.intent(TAG, PIN),
                 a.SITE + "feed.json": [ROW], update: {"versionCode": 500, "versionName": TAG[1:]}}
         content_type = Mock()
         content_type.get_content_type.return_value = "image/png"
@@ -142,9 +200,11 @@ class LedgerTests(unittest.TestCase):
                 patch.object(a.net, "fetch", side_effect=lambda url, **kwargs: responses[url]), \
                 patch.object(a, "RuStore") as store, patch.object(post, "Bot") as bot:
             store.return_value.versions.return_value = [version()]
-            bot.return_value.call.return_value = {"message_id": 64}
+            bot.return_value.call.return_value = VERIFIED_MESSAGE
+            self.assertEqual(a.main("queued"), 0)
             self.assertIsNone(a.main("select"))
             self.assertEqual(Path("output.txt").read_text(), f"tag={TAG}\n")
+            self.assertEqual(self.ledger.read(TAG)[1]["state"], "pending")
             with patch.dict(os.environ, {"TAG": TAG}):
                 self.assertIsNone(a.main("post"))
                 self.assertIsNone(a.main("post"))
@@ -155,47 +215,72 @@ class LedgerTests(unittest.TestCase):
             self.assertEqual(sent.kwargs["message_thread_id"], TOPIC)
             self.assertIn(a.SITE + "#" + TAG, sent.kwargs["text"])
             self.assertIn(f"{TAG} · Telegram #64", Path("summary.txt").read_text())
+            with patch.dict(os.environ, {"TAG": TAG, "ANNOUNCEMENT_MODE": "edit", "MESSAGE_URL": "https://t.me/exileforge/3/64"}):
+                self.assertIsNone(a.main("post"))
+            edited = bot.return_value.call.call_args
+            self.assertEqual(edited.args[0], "editMessageText")
+            self.assertEqual(edited.kwargs["chat_id"], CHAT_ID)
         self.assertEqual(self.ledger.read(TAG)[1]["state"], "sent")
 
-    def test_lost_bot_response_can_only_be_recovered_by_edit(self):
+    def test_lost_bot_response_and_lost_state_fail_closed(self):
         versions = Mock(return_value=[version(-1)])
         bot, report = Mock(), Mock()
-        with patch.object(a, "confirmed_release", return_value=(9, "- Заметки", TAG[1:], 500)), patch.object(a, "website_has", return_value=True):
+        release = {"assets": [INTENT]}
+        with patch.object(a, "release_metadata", return_value=release), patch.object(a.net, "get_json", return_value=a.intent(TAG, PIN)), \
+                patch.object(a, "confirmed_release", return_value=(90, "- Заметки", TAG[1:], 500)), patch.object(a, "website_has", return_value=True):
             with self.assertRaisesRegex(a.Hold, "deployment"):
-                a.ready(self.ledger, versions, TAG, "auto", None)
+                a.ready(self.ledger, versions, TAG, "auto", None, CHAT, TOPIC)
             versions.assert_not_called()
-            self.ledger.git("update-ref", a.DEPLOY_PREFIX + TAG, self.ledger.read(TAG)[0])
-            a.net.run(a.net.ONCE, ["git", "push", self.ledger.remote, a.DEPLOY_PREFIX + TAG], capture_output=True, check=True)
+            self.mark_deployed()
 
             versions.return_value = [version(-1, status="MODERATION")]
             with self.assertRaisesRegex(a.Hold, "not ACTIVE"):
-                a.ready(self.ledger, versions, TAG, "auto", None)
+                a.ready(self.ledger, versions, TAG, "auto", None, CHAT, TOPIC)
             self.assertEqual(self.ledger.read(TAG)[1]["rustore"], 80)
             versions.return_value = [version(-1, name=None)]
-            candidate = a.ready(self.ledger, versions, TAG, "auto", None)
+            candidate = a.ready(self.ledger, versions, TAG, "auto", None, CHAT, TOPIC)
             bot.call.side_effect = TimeoutError("successful send response lost")
             with self.assertRaisesRegex(a.Hold, "uncertain"):
                 a.deliver(self.ledger, bot, candidate, "auto", TAG, CHAT, TOPIC, "https://banner.example/img", report)
             record = self.ledger.read(TAG)[1]
             self.assertEqual(record["state"], "sending")
             with self.assertRaisesRegex(a.Hold, "uncertain"):
-                a.ready(self.ledger, versions, TAG, "auto", None)
-            with self.assertRaisesRegex(a.Hold, "provide"):
-                a.ready(self.ledger, versions, TAG, "edit", None)
-
+                a.ready(self.ledger, versions, TAG, "auto", None, CHAT, TOPIC)
             number = a.message_number("", "https://t.me/exileforge/3/64", CHAT, TOPIC)
-            candidate = a.ready(self.ledger, versions, TAG, "edit", number)
-            bot.call.side_effect = post.TelegramError("message to edit not found")
-            with self.assertRaisesRegex(a.Hold, "edit failed"):
-                a.deliver(self.ledger, bot, candidate, "edit", TAG, CHAT, TOPIC, "https://banner.example/img", report)
-            self.assertEqual(self.ledger.read(TAG)[1], record)
+            with self.assertRaisesRegex(a.Hold, "number or link alone"):
+                a.ready(self.ledger, versions, TAG, "edit", number, CHAT, TOPIC)
+            bot.call.assert_called_once()
+            a.net.run(a.net.ONCE, ["git", "push", self.ledger.remote, f":{a.STATE_PREFIX}{TAG}"], capture_output=True, check=True)
+            with self.assertRaisesRegex(a.Hold, "may already have been announced"):
+                a.ready(self.ledger, versions, TAG, "auto", None, CHAT, TOPIC)
 
-            bot.call.side_effect = None
-            a.deliver(self.ledger, bot, candidate, "edit", TAG, CHAT, TOPIC, "https://banner.example/img", report)
-            self.assertIn("Telegram #64", report.call_args.args[0])
-            self.assertEqual([call.args[0] for call in bot.call.call_args_list], ["sendMessage", "editMessageText", "editMessageText"])
-            self.assertEqual(self.ledger.read(TAG)[1]["message"], 64)
-            self.assertIsNone(a.ready(self.ledger, versions, TAG, "auto", None))
+    def test_manual_wrong_version_topic_or_number_cannot_edit(self):
+        oid, pending = self.ledger.read(TAG)
+        sent = dict(pending, state="sent", message=64, chat=CHAT, chat_id=CHAT_ID, topic=TOPIC)
+        self.ledger.replace(TAG, oid, sent)
+        with self.assertRaisesRegex(a.Hold, "conflicts"):
+            a.ready(self.ledger, Mock(), TAG, "edit", 65, CHAT, TOPIC)
+        with self.assertRaisesRegex(a.Hold, "no verified message"):
+            a.ready(self.ledger, Mock(), TAG, "edit", 64, CHAT, 28)
+        with patch.object(a, "confirmed_release", return_value=(91, "", TAG[1:], 500)), patch.object(a, "release_metadata"):
+            with self.assertRaisesRegex(a.Hold, "identity has changed"):
+                a.ready(self.ledger, Mock(), TAG, "edit", 64, CHAT, TOPIC)
+
+    def test_explicit_bot_refusals_restore_the_same_claim_for_maintenance(self):
+        for code in (403, 429):
+            oid, pending = self.ledger.read(TAG)
+            failures = [bot_refusal(code) for _ in range(5)]
+            with patch.object(post.net, "fetch", side_effect=failures) as fetch, patch.object(post.time, "sleep"):
+                with self.assertRaisesRegex(a.Hold, rf"HTTP {code}\)\. Maintenance will retry"):
+                    a.deliver(self.ledger, post.Bot("fixture"), (oid, pending, "- Заметки", None), "auto", TAG, CHAT, TOPIC, "", Mock())
+                self.assertEqual(fetch.call_count, 5 if code == 429 else 1)
+            self.assertEqual(self.ledger.read(TAG)[1], pending)
+
+        oid, pending = self.ledger.read(TAG)
+        with patch.object(post.net, "fetch", side_effect=bot_refusal(502)):
+            with self.assertRaisesRegex(a.Hold, "uncertain"):
+                a.deliver(self.ledger, post.Bot("fixture"), (oid, pending, "- Заметки", None), "auto", TAG, CHAT, TOPIC, "", Mock())
+        self.assertEqual(self.ledger.read(TAG)[1]["state"], "sending")
 
 
 if __name__ == "__main__":

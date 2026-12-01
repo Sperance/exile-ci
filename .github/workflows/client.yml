@@ -1052,11 +1052,16 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
           APK: ${{ steps.files.outputs.apk }}
         run: |
-          pin=$(git -C src ls-tree "$SHA" backend | awk '$1 == "160000" {print $3}')
-          python3 ci/telegram/announcement.py enroll "$TAG" "$pin"
+          announcement=()
+          if pin=$(git -C src ls-tree "$SHA" backend | awk '$1 == "160000" {print $3}') \
+            && python3 ci/telegram/announcement.py intent "$TAG" "$pin" > telegram-announcement.json; then
+            announcement=(telegram-announcement.json)
+          else
+            echo "::warning::Telegram enrollment could not be prepared"
+          fi
           sig=(); [ -s update.json.sig ] && sig=(update.json.sig)
           # player-release
-          bash ci/retry.sh once gh release create "$TAG" "$APK" update.json "${sig[@]}" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "ExileForge ${TAG#v}" --notes-file RELEASE_NOTES.md --latest
+          bash ci/retry.sh once gh release create "$TAG" "$APK" update.json "${sig[@]}" "${announcement[@]}" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "ExileForge ${TAG#v}" --notes-file RELEASE_NOTES.md --latest
       # Прямой канал сервер узнаёт отчётом: релиз GitHub вышел, доля 1.0. Новый деплой сервера ещё идёт, поэтому отчёт
       # может не дойти (маршрута нет у прежнего сервера) - это предупреждение, отчёт повторит задача store-status (после выкладки и раз в 6 часов) в maintenance.yml.
       - if: steps.version.outputs.exists == 'false'

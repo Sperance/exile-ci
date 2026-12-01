@@ -33,6 +33,12 @@ class TelegramError(Exception):
     pass
 
 
+class TelegramRefused(TelegramError):
+    def __init__(self, method, code, description):
+        super().__init__(f"{method}: {description}")
+        self.code = code
+
+
 def text_length(text):
     """Длина, как её считает Telegram: видимый текст без разметки, в единицах UTF-16."""
     return len(html.unescape(re.sub(r"<[^>]+>", "", text)).encode("utf-16-le")) // 2
@@ -121,16 +127,23 @@ class Bot:
         url = f"https://api.telegram.org/bot{self._token}/{method}"
         for _ in range(5):
             try:
-                return json.loads(net.fetch(url, method="POST", data=data, headers={"Content-Type": "application/json"}, timeout=30, mode=mode).body)["result"]
-            except urllib.error.HTTPError as e:
-                reply = json.loads(e.read() or b"{}")
+                response = net.fetch(url, method="POST", data=data, headers={"Content-Type": "application/json"}, timeout=30, mode=mode)
+                reply = json.loads(response.body)
+                if reply.get("ok") is True and "result" in reply:
+                    return reply["result"]
+                raise TelegramError(f"{method}: unconfirmed response")
+            except urllib.error.HTTPError as error:
+                reply = json.loads(error.read() or b"{}")
+                if not (400 <= error.code < 500 and reply.get("ok") is False and reply.get("error_code") == error.code):
+                    raise TelegramError(f"{method}: unconfirmed HTTP {error.code}") from None
+                refused = TelegramRefused(method, error.code, reply.get("description", f"HTTP {error.code}"))
                 retry_after = reply.get("parameters", {}).get("retry_after")
-                if not retry_after:
-                    raise TelegramError(f"{method}: {reply.get('description', f'HTTP {e.code}')}") from None
+                if error.code != 429 or type(retry_after) is not int or not 0 < retry_after <= 30:
+                    raise refused from None
                 time.sleep(retry_after + 1)
-            except (urllib.error.URLError, TimeoutError) as e:
-                raise TelegramError(f"{method}: {getattr(e, 'reason', e)}") from None
-        raise TelegramError(f"{method}: flood control did not clear")
+            except (urllib.error.URLError, TimeoutError):
+                raise TelegramError(f"{method}: delivery unconfirmed") from None
+        raise TelegramRefused(method, 429, "flood control did not clear")
 
 
 def wait_for_image(url, timeout=180):
