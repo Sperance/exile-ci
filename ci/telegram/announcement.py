@@ -157,7 +157,7 @@ def restore_pending(ledger, tag, asset, release_id, oid, record):
             raise Hold("Telegram state does not match the published release")
         return oid, record
     if ledger.refs(ATTEMPT_PREFIX + tag):
-        raise Hold("delivery state is missing and this release may already have been announced")
+        raise Hold("delivery state is missing and this release may already have been announced. If the post exists, edit it manually in Telegram")
     record = dict(enrollment, state="pending", release=release_id)
     oid = ledger.replace(tag, None, record)
     if not oid:
@@ -231,11 +231,11 @@ def ready(ledger, versions, tag, mode, explicit_number, chat, topic):
         if state == "sent":
             return None
         if state == "sending":
-            raise Hold("delivery is uncertain and no verified Telegram post was saved")
+            raise Hold("delivery is uncertain and no verified Telegram post was saved. If the post exists, edit it manually in Telegram")
     else:
         if (state != "sent" or not saved_number or record.get("chat") != chat or record.get("topic") != topic
                 or type(record.get("chat_id")) is not int or record["chat_id"] >= 0):
-            raise Hold("no verified message for this release and Updates topic. A number or link alone cannot authorize editing")
+            raise Hold("no verified message for this release and Updates topic. If the post exists, edit it manually in Telegram")
         if explicit_number and explicit_number != saved_number:
             raise Hold("Telegram number conflicts with the number stored for this release")
     release = release_metadata(tag)
@@ -296,7 +296,7 @@ def deliver(ledger, bot, candidate, mode, tag, chat, topic, banner, report):
         raise Hold(f"Telegram edit failed (HTTP {error.code})") from error
     except (post.TelegramError, OSError, ValueError, KeyError) as error:
         # Details may contain the Bot API URL. Only a safe outcome goes to the public run.
-        reason = "Telegram edit failed" if mode == "edit" else "delivery is uncertain and no verified Telegram post was saved"
+        reason = "Telegram edit failed" if mode == "edit" else "delivery is uncertain and no verified Telegram post was saved. If the post exists, edit it manually in Telegram"
         raise Hold(reason) from error
     report(f"{tag} · Telegram #{number} · {action}")
     saved = {key: value for key, value in record.items() if key != "attempt"}

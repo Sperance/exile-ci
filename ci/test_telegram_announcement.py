@@ -247,7 +247,7 @@ class LedgerTests(unittest.TestCase):
             with self.assertRaisesRegex(a.Hold, "uncertain"):
                 a.ready(self.ledger, versions, TAG, "auto", None, CHAT, TOPIC)
             number = a.message_number("", "https://t.me/exileforge/3/64", CHAT, TOPIC)
-            with self.assertRaisesRegex(a.Hold, "number or link alone"):
+            with self.assertRaisesRegex(a.Hold, "no verified message.*edit it manually in Telegram"):
                 a.ready(self.ledger, versions, TAG, "edit", number, CHAT, TOPIC)
             bot.call.assert_called_once()
             a.net.run(a.net.ONCE, ["git", "push", self.ledger.remote, f":{a.STATE_PREFIX}{TAG}"], capture_output=True, check=True)
@@ -260,7 +260,7 @@ class LedgerTests(unittest.TestCase):
         self.ledger.replace(TAG, oid, sent)
         with self.assertRaisesRegex(a.Hold, "conflicts"):
             a.ready(self.ledger, Mock(), TAG, "edit", 65, CHAT, TOPIC)
-        with self.assertRaisesRegex(a.Hold, "no verified message"):
+        with self.assertRaisesRegex(a.Hold, "no verified message.*edit it manually in Telegram"):
             a.ready(self.ledger, Mock(), TAG, "edit", 64, CHAT, 28)
         with patch.object(a, "confirmed_release", return_value=(91, "", TAG[1:], 500)), patch.object(a, "release_metadata"):
             with self.assertRaisesRegex(a.Hold, "identity has changed"):
