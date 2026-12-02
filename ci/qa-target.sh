@@ -20,16 +20,19 @@ private_tag_target() {
 }
 
 confirm() {
-    local client=$1 server=$2 tags=$3 work=$4 tag digest expected
+    local client=$1 server=$2 work=$3 tag digest expected
     [[ $client =~ ^[0-9a-f]{40}$ && $server =~ ^[0-9a-f]{40}$ ]] || return 1
     bash "$here/test-stand.sh" fetch "$work/stand.json" >&2 || return 1
     bash "$here/test-stand.sh" live "$work/live.json" || return 1
-    tag=$(tail -n 1 <<< "$tags")
+    tag=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["qa"])' "$work/stand.json") || return 1
     [[ $tag =~ ^qa-[0-9]+$ ]] || return 1
     netcall read gh release download "$tag" -R "$GITHUB_REPOSITORY" -p update.json -O "$work/update.json" --clobber >/dev/null || return 1
     python3 -I "$here/qa-identity.py" live "$work" "$client" "$server" "$tag" || return 1
-    digest=$(netcall read gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | select(.name == "ExileForge-qa.apk") | .digest // ""') || return 1
-    if [[ -z $digest ]]; then
+    digest=$(netcall read gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '
+        select(.prerelease and (.draft | not))
+        | .assets[] | select(.name == "ExileForge-qa.apk") | .digest // "missing"') || return 1
+    [[ -n $digest ]] || return 1
+    if [[ $digest == missing ]]; then
         netcall read gh release download "$tag" -R "$GITHUB_REPOSITORY" -p ExileForge-qa.apk -O "$work/qa.apk" --clobber >/dev/null || return 1
         digest=sha256:$(sha256sum "$work/qa.apk" | cut -d' ' -f1)
     fi
@@ -43,8 +46,7 @@ case $operation in
     confirm)
         work=$(mktemp -d)
         trap 'rm -rf "$work"' EXIT
-        tags=$(qa_tags "$GITHUB_REPOSITORY")
-        confirm "$2" "$3" "$tags" "$work"
+        confirm "$2" "$3" "$work"
         ;;
     available)
         [[ $2 =~ ^qa-[0-9]+$ ]] || exit 1
@@ -73,11 +75,11 @@ case $operation in
         clone=$2 client=$3 server=$4 mode=$5 out=$6
         work=$(mktemp -d)
         trap 'rm -rf "$work"' EXIT
-        tags=$(qa_tags "$GITHUB_REPOSITORY")
-        if tag=$(confirm "$client" "$server" "$tags" "$work"); then
+        if tag=$(confirm "$client" "$server" "$work"); then
             printf 'build=false\nstate=already-live\nreason=The exact pair and published APK (%s) were verified.\n' "$tag" >> "$out"
             exit 0
         fi
+        tags=$(qa_tags "$GITHUB_REPOSITORY")
         # A working-branch push may reuse a deployed build after documents-only changes.
         if [[ $mode == push ]]; then
             latest=$(tail -n 1 <<< "$tags")
