@@ -132,32 +132,34 @@ def doomed_qa_releases(releases):
     return qa[QA_KEEP:]
 
 
-def clean_qa_releases():
-    github = GitHub(os.environ["GITHUB_TOKEN"])
-    repo = os.environ["GITHUB_REPOSITORY"]
-    doomed = doomed_qa_releases(list(github.pages(f"/repos/{repo}/releases")))
-    failed = [code for code in github.delete_all(f"/repos/{repo}/releases/{r['id']}" for r in doomed) if code not in (204, 404)]
-    github.delete_all(f"/repos/{repo}/git/refs/tags/{r['tag_name']}" for r in doomed)
-    say(f"test builds: {len(doomed) - len(failed)} of {len(doomed)} old prereleases deleted, {QA_KEEP} newest kept")
-    if failed:
-        fail(f"test builds: {len(failed)} deletions refused (codes {sorted(set(failed))})")
-
-
 def doomed_stand_releases(releases):
     """Записи stand-<UTC> на удаление: все, кроме STAND_KEEP новейших (имя сортируется по времени выката)."""
     stand = sorted((r for r in releases if r["prerelease"] and STAND_TAG.match(r["tag_name"])), key=lambda r: r["tag_name"], reverse=True)
     return stand[STAND_KEEP:]
 
 
-def clean_stand_releases():
+def clean_old_releases(select, label, keep):
     github = GitHub(os.environ["GITHUB_TOKEN"])
     repo = os.environ["GITHUB_REPOSITORY"]
-    doomed = doomed_stand_releases(list(github.pages(f"/repos/{repo}/releases")))
-    failed = [code for code in github.delete_all(f"/repos/{repo}/releases/{r['id']}" for r in doomed) if code not in (204, 404)]
-    github.delete_all(f"/repos/{repo}/git/refs/tags/{r['tag_name']}" for r in doomed)
-    say(f"test stand records: {len(doomed) - len(failed)} of {len(doomed)} old records deleted, {STAND_KEEP} newest kept")
-    if failed:
-        fail(f"test stand records: {len(failed)} deletions refused (codes {sorted(set(failed))})")
+    doomed = select(list(github.pages(f"/repos/{repo}/releases")))
+    deleted = github.delete_all(f"/repos/{repo}/releases/{release['id']}" for release in doomed)
+    tags = [release["tag_name"] for release, code in zip(doomed, deleted) if code in (204, 404)]
+    tag_results = github.delete_all(f"/repos/{repo}/git/refs/tags/{tag}" for tag in tags)
+    say(f"{label}: {len(tags)} of {len(doomed)} old releases deleted, {keep} newest kept")
+    for operation, results in (("releases", deleted), ("tags", tag_results)):
+        failed = [code for code in results if code not in (204, 404)]
+        if failed:
+            say(f"::error::{label}: {len(failed)} {operation} deletions refused (codes {sorted(set(failed))})")
+    if any(code not in (204, 404) for code in deleted + tag_results):
+        fail(f"{label}: cleanup incomplete")
+
+
+def clean_qa_releases():
+    clean_old_releases(doomed_qa_releases, "test builds", QA_KEEP)
+
+
+def clean_stand_releases():
+    clean_old_releases(doomed_stand_releases, "test stand records", STAND_KEEP)
 
 
 def cache_family(key):
