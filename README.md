@@ -1,5 +1,7 @@
 # exile-ci
 
+В начале каждой сессии читай [рабочие правила ExileForge](https://github.com/Sperance/ktor-bestgame/blob/HEAD/WORKFLOW.md) с актуальной ветки по умолчанию сервера.
+
 CI и выкладка игры ExileForge. Код клиента и сервера лежит в закрытых репозиториях; здесь - только workflow, скрипты сборки и
 публикации и выпуски клиента (Releases: APK, `update.json` с подписью - их читает игра).
 
