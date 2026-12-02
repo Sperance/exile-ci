@@ -29,8 +29,8 @@
 # После выката сервера с выпуском клиента (job `deploy`, вход version) job `balance` переносит слепок баланса и текстов клиента теста в бой
 # (test-to-prod; отказ, если код различается, - красный); без этого переноса выкат идёт, когда выпуск мимо теста (вход skip_test).
 # После выката (job `deploy`): коммит отмечается тегом server-deployed/<sha> в этом репозитории (от него считаются «с прошлого выката»:
-# вайпы игровых коллекций в check-wip, Issues серверных коммитов); пост «Важное» (вход version - номер выпуска клиента для заголовка);
-# без выпуска клиента (Release → server, вход version пуст) - ещё пост новых пунктов «[сервер]» заметок в «Обновления»
+# вайпы игровых коллекций в check-wip, Issues серверных коммитов). После отдельного выката сервера (вход version пуст) выходят «Важное»
+# и новые пункты «[сервер]» заметок в «Обновления»
 # (telegram-server-notes.yml) и закрытие Issues серверных коммитов с прошлого выката меткой «сервер <дата>» (ci/close-server-issues.sh).
 # Образ уходит в приватный пакет ghcr.io/sperance/ktor-bestgame черновым тегом :build-<sha>, после зелёных проверок получает
 # :<sha> и :<ветка>; на VPS по SSH запускается deploy/update.sh сервера с этим sha.
@@ -738,17 +738,16 @@ jobs:
           ref="tags/server-release-deployed/v$VERSION"
           bash ci/retry.sh idem gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/$ref" -f sha="$GITHUB_SHA" --silent \
             || bash ci/retry.sh read gh api "repos/$GITHUB_REPOSITORY/git/ref/$ref" --silent
-      # Новый текст IMPORTANT.md выложенного сервера - пост в тему «Важное» группы Telegram (telegram-important.yml); после выпуска клиента
-      # заголовок несёт его версию. Выкат сервера без клиента - ещё и пост новых пунктов «[сервер]» заметок (telegram-server-notes.yml).
+      # Telegram-посты клиентского выпуска подхватывает очередь после подтверждения RuStore и публичной истории.
       - name: Announce the important news
-        if: ${{ steps.client.outputs.ready == 'true' && inputs.skip_telegram != true }}
+        if: ${{ steps.client.outputs.ready == 'true' && inputs.version == '' && inputs.skip_telegram != true }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           DISPATCH_WAIT_SOFT: '1'
         run: |
-          bash ci/dispatch-wait.sh telegram-important.yml main -f sha="$SHA" -f version="$VERSION"
-          [ -n "$VERSION" ] || bash ci/dispatch-wait.sh telegram-server-notes.yml main
+          bash ci/dispatch-wait.sh telegram-important.yml main -f sha="$SHA"
+          bash ci/dispatch-wait.sh telegram-server-notes.yml main
       - name: Encrypted log
         if: failure()
         uses: ./.github/actions/upload-log

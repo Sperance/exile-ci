@@ -30,6 +30,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
   pages: write
   id-token: write
 
@@ -61,6 +62,13 @@ jobs:
           RUSTORE_PRIVATE_KEY: ${{ secrets.RUSTORE_PRIVATE_KEY }}
           TAG: ${{ inputs.tag }}
         run: python3 ci/telegram/announcement.py select
+      - name: Publish important news for this client release
+        if: inputs.mode == 'auto' && steps.release.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          SERVER_SHA: ${{ steps.release.outputs.server }}
+        run: bash ci/dispatch-wait.sh telegram-important.yml main -f sha="$SERVER_SHA" -f version="${TAG#v}"
       - name: Banner
         if: steps.release.outputs.tag != ''
         env:

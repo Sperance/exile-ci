@@ -1,7 +1,7 @@
 # Пост в тему «Важное» группы Telegram (TELEGRAM_IMPORTANT_TOPIC ниже) из IMPORTANT.md сервера: только то, что задевает нынешних
 # игроков (вайп, обязательное обновление, потери) и что одобрил владелец; формат файла - ci/telegram/important.py.
-# Запуск: job `deploy` в server.yml после выкладки сервера (в том числе после каждого релиза клиента); вручную - Release → important
-# (голова рабочей ветки сервера) или здесь с коммитом.
+# Для клиентского выпуска Telegram запускает этот workflow после подтверждения публикации в RuStore и публичной истории.
+# Для самостоятельного выката сервера его запускает server.yml. Ручной серверный запуск - Release → important или здесь с коммитом.
 # IMPORTANT.md накопительный: заголовка в файле нет, работы добавляют темы `### …`. Заголовок поста ставит этот workflow:
 # «Важное в обновлении <версия> · <дата>» (вход version - выпуск клиента) или «Важное · <дата>» (Release → server без клиента).
 # Один текст - один пост: после поста в этом репозитории ставится тег important-<12 знаков sha256 файла>; есть тег - текст уже
@@ -55,6 +55,7 @@ jobs:
         run: |
           . ci/branches.env
           sha=${SHA:-$(bash ci/retry.sh read gh api "repos/$SERVER_REPO/commits/$SERVER_BRANCH" --jq .sha)}
+          echo "server=$sha" >> "$GITHUB_OUTPUT"
           if ! bash ci/retry.sh read gh api -H "Accept: application/vnd.github.raw" "repos/$SERVER_REPO/contents/IMPORTANT.md?ref=$sha" > IMPORTANT.md 2> "$RUNNER_TEMP/err"; then
             grep -q "HTTP 404" "$RUNNER_TEMP/err" || { echo "::error::IMPORTANT.md of the server was not read"; exit 1; }
             : > IMPORTANT.md
@@ -66,6 +67,17 @@ jobs:
           else
             echo "new important text: $tag"; echo "tag=$tag" >> "$GITHUB_OUTPUT"
           fi
+      - uses: ./.github/actions/store-tools
+        if: steps.text.outputs.tag != ''
+      - name: Confirm deployment and applicable client release publication
+        if: steps.text.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUSTORE_KEY_ID: ${{ secrets.RUSTORE_KEY_ID }}
+          RUSTORE_PRIVATE_KEY: ${{ secrets.RUSTORE_PRIVATE_KEY }}
+          VERSION: ${{ inputs.version }}
+          SERVER_SHA: ${{ steps.text.outputs.server }}
+        run: python3 ci/telegram/announcement.py important "${VERSION:+v$VERSION}" "$SERVER_SHA"
       - name: Post
         if: steps.text.outputs.tag != ''
         env:
@@ -77,4 +89,6 @@ jobs:
           if python3 ci/telegram/important.py IMPORTANT.md "$VERSION"; then
             bash ci/retry.sh idem gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" >/dev/null
             echo "tagged $TAG"
+          elif [ -n "$VERSION" ]; then
+            exit 1
           fi
