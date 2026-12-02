@@ -7,7 +7,7 @@
 #      (display_title прогона), так прогон находится однозначно, даже если рядом идут другие запуски того же workflow;
 #   2. запуск - `retry.sh once` (повторяется только когда запрос заведомо не дошёл). Берём ID из ответа GitHub CLI.
 #      Для старого CLI без ответа ищем метку в display_title (до 60 попыток с паузой 10 с);
-#   3. `gh run watch --exit-status` (retry.sh read) ждёт итог; красный итог - `::error::<workflow> run <ссылка> failed` и код 1, в сводку шага идёт строка со ссылкой.
+#   3. Опрос карточки прогона ждёт его итог. Список задач появляется позже карточки, поэтому читаем его только после неуспеха.
 # DISPATCH_WAIT_SOFT=1 - красный запущенный прогон только предупреждение (::warning:: со ссылкой), код 0: для постов в Telegram и прочего, что выпуск не держит.
 # Окружение: GH_TOKEN (право actions: write и read), GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT. Журнал публичен: в него идут только имя workflow,
 # номер и ссылка прогона и имена упавших job'ов.
@@ -49,10 +49,31 @@ url="$run_prefix$id"
 echo "waiting for $workflow run $url"
 summary "- $workflow: [run $id]($url)"
 
-code=0
-netcall read gh run watch "$id" -R "$repo" --exit-status --interval 30 > /dev/null || code=$?
-conclusion=$(netcall read gh api "repos/$repo/actions/runs/$id" --jq .conclusion || echo unknown)
-if [[ $code -eq 0 && $conclusion == success ]]; then
+wait_for_run() {
+    local status errors missed=0
+    errors=$(mktemp)
+    while true; do
+        if status=$(netcall read gh api "repos/$repo/actions/runs/$id" \
+            --jq 'if .status == "completed" then (.conclusion // "unknown") else "" end' 2>"$errors"); then
+            missed=0
+            if [[ -n $status ]]; then
+                rm -f "$errors"
+                echo "$status"
+                return
+            fi
+        elif [[ $missed -lt 12 ]] && grep -q 'HTTP 404' "$errors"; then
+            missed=$((missed + 1))
+        else
+            cat "$errors" >&2
+            rm -f "$errors"
+            return 1
+        fi
+        sleep 15
+    done
+}
+
+conclusion=$(wait_for_run) || conclusion=unknown
+if [[ $conclusion == success ]]; then
     echo "$workflow run $url: success"
     summary "  - $conclusion"
     exit 0
