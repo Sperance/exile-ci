@@ -5,8 +5,8 @@
 # Как работает:
 #   1. к входам добавляется `caller=<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>-<случайное>`; запущенный workflow объявляет вход `caller` и несёт его в `run-name`
 #      (display_title прогона), так прогон находится однозначно, даже если рядом идут другие запуски того же workflow;
-#   2. запуск - `retry.sh once` (повторяется только когда запрос заведомо не дошёл), прогон ищется в списке workflow_dispatch-прогонов
-#      по метке в display_title (до 60 попыток с паузой 10 с - это в CI, не в сессии агента);
+#   2. запуск - `retry.sh once` (повторяется только когда запрос заведомо не дошёл). Берём ID из ответа GitHub CLI.
+#      Для старого CLI без ответа ищем метку в display_title (до 60 попыток с паузой 10 с);
 #   3. `gh run watch --exit-status` (retry.sh read) ждёт итог; красный итог - `::error::<workflow> run <ссылка> failed` и код 1, в сводку шага идёт строка со ссылкой.
 # DISPATCH_WAIT_SOFT=1 - красный запущенный прогон только предупреждение (::warning:: со ссылкой), код 0: для постов в Telegram и прочего, что выпуск не держит.
 # Окружение: GH_TOKEN (право actions: write и read), GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT. Журнал публичен: в него идут только имя workflow,
@@ -30,19 +30,22 @@ summary() {
     [[ -z ${GITHUB_STEP_SUMMARY:-} ]] || echo "$1" >> "$GITHUB_STEP_SUMMARY"
 }
 
-netcall once gh workflow run "$workflow" -R "$repo" --ref "$ref" -f caller="$caller" "$@"
-
-id=""
-for attempt in $(seq 1 60); do
-    id=$(netcall read gh api "repos/$repo/actions/workflows/$workflow/runs?event=workflow_dispatch&per_page=50" \
-        --jq ".workflow_runs[] | select(.display_title | contains(\"$caller\")) | .id" | head -1 || true)
-    [[ -z $id ]] || break
-    echo "run of $workflow with $caller is not listed yet (attempt $attempt of 60)"
-    sleep 10
-done
+dispatch=$(netcall once gh workflow run "$workflow" -R "$repo" --ref "$ref" -f caller="$caller" "$@")
+run_prefix="${GITHUB_SERVER_URL%/}/$repo/actions/runs/"
+id=${dispatch#"$run_prefix"}
+if [[ ! $id =~ ^[0-9]+$ || $dispatch == "$id" ]]; then
+    id=""
+    for attempt in $(seq 1 60); do
+        id=$(netcall read gh api "repos/$repo/actions/workflows/$workflow/runs?event=workflow_dispatch&per_page=50" \
+            --jq ".workflow_runs[] | select(.display_title | contains(\"$caller\")) | .id" | head -1 || true)
+        [[ -z $id ]] || break
+        echo "run of $workflow with $caller is not listed yet (attempt $attempt of 60)"
+        sleep 10
+    done
+fi
 [[ -n $id ]] || { echo "::error::$workflow was dispatched, but its run was not found in 10 minutes: does its run-name carry inputs.caller?"; exit 1; }
 
-url="$GITHUB_SERVER_URL/$repo/actions/runs/$id"
+url="$run_prefix$id"
 echo "waiting for $workflow run $url"
 summary "- $workflow: [run $id]($url)"
 
