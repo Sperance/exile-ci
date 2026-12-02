@@ -1,7 +1,7 @@
 # Карта «шаг CI -> шаг scripts/precheck.sh»: у каждого job и шага server.yml, client.yml и check-wip.yml есть решение. Сторож: ci/guard-parity.py
 # (job guards в check-wip.yml, шаг «CI scripts guards» в job'ах changes client.yml и resolve server.yml): шаг без строки или строка без шага - красное.
 # Формат: `ключ => precheck:<client|server>:<шаг>[,<шаг>]` либо `ключ => ci-only: <причина>`; ключ - `workflow/job[/имя шага]`, `*` разрешён только у ci-only.
-# Шаги precheck: сервер - format, comment-style-compile-content, snapshots, rules-version, notes-edit, js, panel, tests; клиент - notes-edit, format, guards-compile, lint, tests, meta-combat.
+# Шаги precheck: сервер - format, comment-style-compile-content, snapshots, rules-version, notes-edit, js, panel, tests; клиент - notes-edit, format, guards-compile, lint, tests.
 # Новый шаг CI: либо шаг в precheck и строка precheck здесь, либо ci-only с причиной, почему локально его не повторить («Причины красного CI» в rules-md/server/ci.md).
 
 # --- сервер (server.yml)
@@ -25,8 +25,8 @@ server/refresh-cache* => ci-only: сверка файлов сборки с за
 
 # --- клиент (client.yml)
 client/changes* => ci-only: выбор ворот по разнице, зелёные деревья и состояние выпуска; читает кэш Actions и commit status
-client/core => precheck:client:format,guards-compile,tests,meta-combat
-client/core/Core checks => precheck:client:format,guards-compile,tests,meta-combat
+client/core => precheck:client:format,guards-compile,tests
+client/core/Core checks => precheck:client:format,guards-compile,tests
 client/app-fast => precheck:client:format,guards-compile
 client/app-fast/Fast Android guards => precheck:client:format,guards-compile
 client/app => precheck:client:guards-compile,lint

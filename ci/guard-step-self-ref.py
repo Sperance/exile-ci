@@ -46,17 +46,11 @@ def main():
                 continue
             steps = steps_of(job)
             checked += 1
-            for index, step in enumerate(steps):
+            earlier = set()
+            for step in steps:
                 condition = step.get("if")
-                if not isinstance(condition, str):
-                    continue
-                for reference in REFERENCE.finditer(condition):
+                for reference in REFERENCE.finditer(condition if isinstance(condition, str) else ""):
                     step_id = reference.group(1)
-                    earlier = [
-                        other.get("id")
-                        for other in steps[:index]
-                        if isinstance(other.get("id"), str)
-                    ]
                     if step.get("id") == step_id:
                         problems.append(
                             f"{name}: job `{job_name}`, step `{step.get('name', step_id)}` "
@@ -68,6 +62,8 @@ def main():
                             f"reads `steps.{step_id}`, but no earlier step of this job has `id: {step_id}` "
                             f"(the value is empty and the workflow stays green)"
                         )
+                if isinstance(step.get("id"), str):
+                    earlier.add(step["id"])
     for problem in problems:
         print(f"::error::{problem}")
     if problems:
