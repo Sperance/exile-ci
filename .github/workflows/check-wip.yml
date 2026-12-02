@@ -45,16 +45,10 @@ on:
   workflow_dispatch:
     inputs:
       client_sha:
-        description: 'Exact client SHA (required with named refs; empty uses shared wip)'
+        description: 'Exact client SHA (empty uses the current shared wip head)'
         required: false
       server_sha:
-        description: 'Exact server SHA (required with named refs; empty uses shared wip)'
-        required: false
-      client_ref:
-        description: 'Approved client branch wip-<id>; leave both refs empty for shared wip'
-        required: false
-      server_ref:
-        description: 'Approved server branch wip-<id>; leave both refs empty for shared wip'
+        description: 'Exact server SHA (empty uses the current shared wip head)'
         required: false
 
 permissions:
@@ -87,13 +81,11 @@ jobs:
         id: heads
         env:
           TOKEN: ${{ secrets.SOURCE_TOKEN }}
-          CLIENT_REF: ${{ inputs.client_ref }}
-          SERVER_REF: ${{ inputs.server_ref }}
           CLIENT: ${{ inputs.client_sha }}
           SERVER: ${{ inputs.server_sha }}
         run: |
           [[ $GITHUB_REF == refs/heads/main ]] || { echo "::error::Check wip must run from the main branch"; exit 1; }
-          bash ci/candidate.sh resolve "$CLIENT_REF" "$SERVER_REF" "$CLIENT" "$SERVER" cli
+          bash ci/candidate.sh resolve "" "" "$CLIENT" "$SERVER" cli
 
   server:
     needs: [ resolve, guards ]

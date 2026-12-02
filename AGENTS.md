@@ -1,12 +1,14 @@
 # ExileForge CI agent instructions
 
+At the start of each session, read the live [ExileForge workflow rules](https://github.com/Sperance/ktor-bestgame/blob/HEAD/WORKFLOW.md) from the server repository’s default branch. Use it for workflow decisions across the client, server, CI and skills.
+
 Read the applicable [CI rules](CLAUDE.md) before changing this repository. This English navigation guide does not replace them. Use the server revision pinned by the client to resolve shared rules.
 
 ## Start and branch discipline
 
-- Workflows run from `main`. Drafts use `wip` and authorized `wip-<package-id>` refs; package names match `^wip-[a-z0-9-]+$`. Do not create local or remote branches without an explicit owner request, and do not bypass the corresponding hooks.
+- Workflows run from `main`. Use the shared `wip` and the default branch. Use detached worktrees for separate tasks.
 - Check origin working and draft refs for client, server, and CI; verify the client's `backend` pin. Follow the documented shallow-history refresh procedure without displacing local or unpushed work. Promote only approved, checked work by fast-forward in the order CI → server → client.
-- Only Maintenance → `branches` deletes integrated drafts; do not use `git push --delete`. Keep session work, mockups and handoffs out of Git in `.tmp/work/` per the [shared release flow](https://github.com/Sperance/ktor-bestgame/blob/8b3b8fd5dde7029eb44d4fde710b3e29ad8523c0/rules-md/common/process/release-flow.md). Do not commit old `audit/work/` material.
+- Only Maintenance → `branches` deletes integrated drafts; do not use `git push --delete`. Keep session work, mockups and handoffs out of Git in `.tmp/work/` per the [shared release flow](https://github.com/Sperance/ktor-bestgame/blob/HEAD/agent-rules/release.md). Do not commit old `audit/work/` material.
 
 ## Validate without releasing
 

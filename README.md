@@ -1,5 +1,7 @@
 # exile-ci
 
+Правила работы с проектом — [Рабочие правила ExileForge](https://github.com/Sperance/ktor-bestgame/blob/HEAD/WORKFLOW.md).
+
 CI и выкладка игры ExileForge. Код клиента и сервера лежит в закрытых репозиториях; здесь - только workflow, скрипты сборки и
 публикации и выпуски клиента (Releases: APK, `update.json` с подписью - их читает игра).
 
