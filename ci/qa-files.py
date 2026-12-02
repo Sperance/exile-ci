@@ -6,8 +6,8 @@
            выше тега - её k + 1, иначе 1); повторный прогон той же сборки отдаёт прежнюю версию; строкой name=… в файл (по умолчанию stdout)
     python3 ci/qa-files.py plan <клон клиента> <от коммит или -> <до коммит> <файл>
         -> пункты «что проверить»: значения трейлеров `Test-Plan:` коммитов от..до (по строке на пункт, без повторов), в файл
-    python3 ci/qa-files.py release <APK сборки> <versionName> <versionCode> <каталог результата> [файл пунктов plan [sha7]]
-        -> ExileForge-qa.apk и update.json той же формы, что у релиза (ci/update_info.py), mandatory всегда true; sha7 - поле commit (номер сборки и
+    python3 ci/qa-files.py release <APK сборки> <versionName> <versionCode> <каталог результата> [файл пунктов plan [sha7 или полный SHA [прошлые изменения [полный SHA сервера]]]]
+        -> ExileForge-qa.apk и update.json той же формы, что у релиза (ci/update_info.py), mandatory всегда true; полный SHA пары сохраняется отдельно от прежнего короткого поля commit (номер сборки и
            коммит в строку версии не входят)
 
 Заметки публичной тестовой сборки (и update.json, откуда их берёт приложение: другого источника у обновления нет) - номер сборки, изменения с прошлой
@@ -113,13 +113,16 @@ def notes_of(name, plan_file, history_file=None):
     return text
 
 
-def release(apk_source, name, code, out, plan_file=None, commit=None, history_file=None):
+def release(apk_source, name, code, out, plan_file=None, commit=None, history_file=None, server=None):
     if not code.isdigit():
         update_info.fail(f"versionCode '{code}' is not a number")
     os.makedirs(out, exist_ok=True)
     shutil.copyfile(apk_source, os.path.join(out, APK_NAME))
     notes_text = notes_of(name, plan_file, history_file)
-    update_info.write(out, int(code), name, APK_NAME, notes_text, True, commit)
+    if server and not (SHA.fullmatch(commit or "") and SHA.fullmatch(server)):
+        update_info.fail("the QA APK manifest requires both full source SHAs")
+    pair = (commit, server) if server else None
+    update_info.write(out, int(code), name, APK_NAME, notes_text, True, commit[:7] if pair else commit, pair)
     print(f"test update notes: {len(changes_of(history_file))} change(s)")
 
 
@@ -129,7 +132,7 @@ def main():
         version(*args[:5], args[5] if len(args) == 6 else "/dev/stdout")
     elif command == "plan" and len(args) == 4:
         plan(*args)
-    elif command == "release" and len(args) in (4, 5, 6, 7):
+    elif command == "release" and len(args) in (4, 5, 6, 7, 8):
         release(*args)
     else:
         update_info.fail("usage: qa-files.py version <tag> <commits> <sha7> <previous|-> <same|-> [file] | plan <clone> <from|-> <to> <file> | release <apk> <name> <code> <dir> [plan file [sha7 [history file]]]")

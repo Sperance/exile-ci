@@ -31,7 +31,7 @@
 #      сборки клиента) без выкладки и записи; красное тут - красное и у настоящего deploy-test, поэтому оно роняет и статус check-wip;
 #   3b. test: всё зелёное - client.yml в режиме test-wip выкатывает тест из этого прогона: файлы предрелиза qa-<n> из APK этого прогона, server.yml
 #      deploy-test на образе :<sha> сервера wip, публикация qa-<n> после выката. Пуш того же кода в рабочие ветки тест не пересобирает (qa-<n> уже есть),
-#      а сервер берёт уже собранный образ. Статус check-wip от выката теста не зависит: record его не ждёт;
+#      а сервер берёт уже собранный образ. Статус пары не зависит от QA; итог QA сверяет job qa-result;
 #   4. record: сводка времён job'ов и сторож замедления (ci/check-wip-timing.py: wall прогона > 1,4 медианы последних 10 успешных - предупреждение, не падение);
 #      оба зелёные - на sha клиента и sha сервера кладётся commit status «check-wip» = success (ci/check-wip-status.sh); упал любой
 #      - failure. Отметку читает хук pre-push репозиториев: пуш в рабочую ветку без зелёного check-wip на этом sha отклоняется.
@@ -45,10 +45,16 @@ on:
   workflow_dispatch:
     inputs:
       client_sha:
-        description: 'Client commit (empty - head of wip)'
+        description: 'Exact client SHA (required with named refs; empty uses shared wip)'
         required: false
       server_sha:
-        description: 'Server commit (empty - head of wip)'
+        description: 'Exact server SHA (required with named refs; empty uses shared wip)'
+        required: false
+      client_ref:
+        description: 'Approved client branch wip-<id>; leave both refs empty for shared wip'
+        required: false
+      server_ref:
+        description: 'Approved server branch wip-<id>; leave both refs empty for shared wip'
         required: false
 
 permissions:
@@ -71,36 +77,23 @@ jobs:
     outputs:
       client: ${{ steps.heads.outputs.client }}
       server: ${{ steps.heads.outputs.server }}
+      client_ref: ${{ steps.heads.outputs.client_ref }}
+      server_ref: ${{ steps.heads.outputs.server_ref }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Heads of wip and the pin
+      - name: Approved refs and client gitlink
         id: heads
         env:
           TOKEN: ${{ secrets.SOURCE_TOKEN }}
-          INPUT_CLIENT: ${{ inputs.client_sha }}
-          INPUT_SERVER: ${{ inputs.server_sha }}
+          CLIENT_REF: ${{ inputs.client_ref }}
+          SERVER_REF: ${{ inputs.server_ref }}
+          CLIENT: ${{ inputs.client_sha }}
+          SERVER: ${{ inputs.server_sha }}
         run: |
-          . ci/branches.env
-          . ci/retry.sh
-          fetch_head() { sha=$(bash ci/retry.sh read git ls-remote "https://x-access-token:$TOKEN@github.com/$1.git" "refs/heads/$WIP_BRANCH" | cut -f1) && [[ -n $sha ]]; }
-          client=${INPUT_CLIENT:-}
-          server=${INPUT_SERVER:-}
-          if [ -z "$client" ]; then sha=""; retry fetch_head "$CLIENT_REPO" || true; client=$sha; fi
-          if [ -z "$server" ]; then sha=""; retry fetch_head "$SERVER_REPO" || true; server=$sha; fi
-          [[ $client =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no wip head of the client: push the client wip first"; exit 1; }
-          [[ $server =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no wip head of the server: push the server wip first"; exit 1; }
-          bash ci/quiet.sh clone-client bash ci/retry.sh read git clone -q --no-checkout --branch "$WIP_BRANCH" "https://x-access-token:$TOKEN@github.com/$CLIENT_REPO.git" cli
-          git -C cli cat-file -e "$client^{commit}" 2>/dev/null || { echo "::error::client commit ${client:0:12} is not in wip"; exit 1; }
-          pin=$(git -C cli ls-tree "$client" backend | awk '{print $3}')
-          [[ $pin =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the client ${client:0:12} pins no server in backend/"; exit 1; }
-          if [ "$pin" != "$server" ]; then
-            echo "::error::the client wip pins the server ${pin:0:12}, but the server wip head is ${server:0:12}: pin the server wip head in the client (git add backend, API_REVISION by its rules), push the client wip and run Check wip again"
-            exit 1
-          fi
-          echo "client $client, server $server (pinned)"
-          { echo "client=$client"; echo "server=$server"; } >> "$GITHUB_OUTPUT"
+          [[ $GITHUB_REF == refs/heads/main ]] || { echo "::error::Check wip must run from the main branch"; exit 1; }
+          bash ci/candidate.sh resolve "$CLIENT_REF" "$SERVER_REF" "$CLIENT" "$SERVER" cli
 
   server:
     needs: [ resolve, guards ]
@@ -123,6 +116,9 @@ jobs:
     with:
       mode: check-wip
       sha: ${{ needs.resolve.outputs.client }}
+      client_ref: ${{ needs.resolve.outputs.client_ref }}
+      server_ref: ${{ needs.resolve.outputs.server_ref }}
+      server_sha: ${{ needs.resolve.outputs.server }}
     secrets: inherit
     # Права вызываемого workflow не выше вызывающего: client.yml просит contents, actions и packages: write (релиз, запуск
     # деплоя и постов, чтение пакетов образа в ghcr).
@@ -276,20 +272,41 @@ jobs:
             --posted-important "$RUNNER_TEMP/tags-important.txt" --deployed "$RUNNER_TEMP/tags-deployed.txt" || code=$?
           cat "$PUBLIC_NOTES" 2>/dev/null || true
           exit $code
+      - name: Shared UI token parity
+        env:
+          CLIENT: ${{ needs.resolve.outputs.client }}
+          SERVER: ${{ needs.resolve.outputs.server }}
+        run: |
+          if git -C cli cat-file -e "$CLIENT:scripts/check-ui-tokens.py" 2>/dev/null; then
+            bash ci/quiet.sh ui-tokens bash -euo pipefail -c '
+              git -C cli checkout --quiet --detach "$CLIENT"
+              git -C srv worktree add --quiet --detach "$PWD/cli/backend" "$SERVER"
+              git -C cli remote set-url origin "https://github.com/$CLIENT_REPO.git"
+              git -C srv remote set-url origin "https://github.com/$SERVER_REPO.git"
+              python3 -I cli/scripts/check-ui-tokens.py cli
+            '
+          else
+            echo "::notice::this client commit predates the shared UI token check"
+          fi
       - name: Encrypted log
         if: failure()
         uses: ./.github/actions/upload-log
         with:
           name: guards-log
 
-  # Выкат теста из этого прогона: только когда всё зелёное. Нечего выкатывать (код клиента тот же, что на тесте) - client.yml ничего не делает.
+  # Выкат теста из этого прогона после зелёных ворот, если для точной пары нужен новый APK.
   test:
     needs: [ resolve, server, client, guards, test-dry-run ]
-    if: ${{ !cancelled() && needs.server.result == 'success' && needs.client.result == 'success' && needs.guards.result == 'success' && needs.test-dry-run.result == 'success' }}
+    if: ${{ !cancelled() && needs.server.result == 'success' && needs.client.result == 'success' && needs.guards.result == 'success' && needs.test-dry-run.result == 'success' && needs.client.outputs.qa_state == 'build' }}
     uses: ./.github/workflows/client.yml
     with:
       mode: test-wip
       sha: ${{ needs.resolve.outputs.client }}
+      client_ref: ${{ needs.resolve.outputs.client_ref }}
+      server_ref: ${{ needs.resolve.outputs.server_ref }}
+      server_sha: ${{ needs.resolve.outputs.server }}
+      qa_code: ${{ needs.client.outputs.qa_code }}
+      qa_name: ${{ needs.client.outputs.qa_name }}
     secrets: inherit
     # Права вызываемого workflow не выше вызывающего: client.yml просит contents, actions и packages: write (тестовая сборка,
     # запуск выката теста и постов, чтение пакетов образа в ghcr).
@@ -297,6 +314,50 @@ jobs:
       contents: write
       actions: write
       packages: write
+
+  qa-result:
+    needs: [ resolve, client, test, record ]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TOKEN: ${{ secrets.SOURCE_TOKEN }}
+      TEST_SERVER_URL: ${{ vars.TEST_SERVER_URL }}
+      CLIENT: ${{ needs.resolve.outputs.client }}
+      SERVER: ${{ needs.resolve.outputs.server }}
+      CLIENT_REF: ${{ needs.resolve.outputs.client_ref }}
+      SERVER_REF: ${{ needs.resolve.outputs.server_ref }}
+      QA_STATE: ${{ needs.client.outputs.qa_state }}
+      QA_REASON: ${{ needs.client.outputs.qa_reason }}
+      TEST_RESULT: ${{ needs.test.result }}
+      PAIR_RESULT: ${{ needs.record.result }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Report and verify QA deployment
+        run: |
+          if [ "$PAIR_RESULT" != success ]; then
+            echo "- QA verification skipped: the pair checks failed." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$QA_STATE" = skipped ]; then
+            echo "- QA skipped: $QA_REASON" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$QA_STATE" = already-live ] || [ "$TEST_RESULT" = success ]; then
+            if bash ci/candidate.sh verify "$CLIENT_REF" "$SERVER_REF" "$CLIENT" "$SERVER" &&
+               tag=$(bash ci/qa-target.sh confirm "$CLIENT" "$SERVER"); then
+              state="deployed in this run"
+              [ "$QA_STATE" != already-live ] || state="already deployed"
+              echo "- QA **$state**: live server, exact SHA pair and published APK ($tag) verified." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- QA **unverified**: the approved refs, live server, or published APK do not match." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+          else
+            echo "- QA **not deployed**: test job result was $TEST_RESULT." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
 
   record:
     needs: [ resolve, server, client, guards, test-dry-run ]
@@ -329,15 +390,21 @@ jobs:
         env:
           TOKEN: ${{ secrets.CHECK_WIP_TOKEN || secrets.EXILEFORGE_TOKEN }}
           READ_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          CLIENT_REF: ${{ needs.resolve.outputs.client_ref }}
+          SERVER_REF: ${{ needs.resolve.outputs.server_ref }}
           CLIENT: ${{ needs.resolve.outputs.client }}
           SERVER: ${{ needs.resolve.outputs.server }}
           GREEN: ${{ needs.server.result == 'success' && needs.client.result == 'success' && needs.guards.result == 'success' && needs.test-dry-run.result == 'success' }}
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           . ci/branches.env
-          if [ "$GREEN" = true ]; then state=success; else state=failure; fi
+          state=failure
+          if [ "$GREEN" = true ] && TOKEN="$READ_TOKEN" bash ci/candidate.sh verify "$CLIENT_REF" "$SERVER_REF" "$CLIENT" "$SERVER"; then
+            state=success
+          fi
           bash ci/check-wip-status.sh "$CLIENT_REPO" "$CLIENT" "$state" "$(bash ci/status-description.sh "$state" server "$SERVER")" "$URL"
           bash ci/check-wip-status.sh "$SERVER_REPO" "$SERVER" "$state" "$(bash ci/status-description.sh "$state" client "$CLIENT")" "$URL"
+          printf -- '- Pair checks: **%s** at workflow revision `%s`.\n' "$state" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           TOKEN="$READ_TOKEN" bash ci/check-wip-read.sh --expect "$state" "$CLIENT_REPO" "$CLIENT"
           TOKEN="$READ_TOKEN" bash ci/check-wip-read.sh --expect "$state" "$SERVER_REPO" "$SERVER"
           [ "$state" = success ]

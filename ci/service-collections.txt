@@ -6,6 +6,8 @@ Complaint
 BugReport
 ReportShot
 ReportFight
+ReportRemoval
+StandBinding
 Sanction
 AppealToken
 UserDevice
