@@ -2,7 +2,7 @@
 
 At the start of each session, read the live [ExileForge workflow rules](https://github.com/Sperance/ktor-bestgame/blob/HEAD/WORKFLOW.md) from the server repository’s default branch. Use it for workflow decisions across the client, server, CI and skills.
 
-Read the applicable [CI rules](CLAUDE.md) before changing this repository. This English navigation guide does not replace them. Use the server revision pinned by the client to resolve shared rules.
+Read the applicable [CI rules](CLAUDE.md) before changing this repository. This English navigation guide does not replace them. Use the server revision pinned by the client for game contracts.
 
 ## Start and branch discipline
 
@@ -20,8 +20,8 @@ Read the applicable [CI rules](CLAUDE.md) before changing this repository. This 
 
 ## References
 
-- [CI rule source at the reviewed commit](https://github.com/Sperance/exile-ci/blob/031d8d66f055f7d506fd8a01ea6c8b112bb5e69e/CLAUDE.md)
-- [Shared release process](https://github.com/Sperance/ktor-bestgame/blob/8b3b8fd5dde7029eb44d4fde710b3e29ad8523c0/rules-md/common/process/versions-release.md)
-- [Server CI](https://github.com/Sperance/ktor-bestgame/blob/8b3b8fd5dde7029eb44d4fde710b3e29ad8523c0/rules-md/server/ci.md) · [VPS maintenance](https://github.com/Sperance/ktor-bestgame/blob/8b3b8fd5dde7029eb44d4fde710b3e29ad8523c0/rules-md/server/vps-maintenance.md)
+- [CI configuration and operating instructions](CLAUDE.md)
+- [Shared release process](https://github.com/Sperance/ktor-bestgame/blob/HEAD/agent-rules/release.md)
+- [Server CI](https://github.com/Sperance/ktor-bestgame/blob/HEAD/rules-md/server/ci.md) · [VPS maintenance](https://github.com/Sperance/ktor-bestgame/blob/HEAD/rules-md/server/vps-maintenance.md)
 - Use the authorized CI workflow for VPS maintenance. Where unsupported, present the owner separate command blocks with expected output, verification, and rollback.
 - This is a translation aid, not approval to record a new rule, create a branch, or release.
