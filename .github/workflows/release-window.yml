@@ -104,4 +104,4 @@ jobs:
         if: always()
         run: |
           docker rm -f release-window-copy >/dev/null 2>&1 || true
-          rm -rf "$RUNNER_TEMP/window"
+          sudo rm -rf -- "$RUNNER_TEMP/window"
