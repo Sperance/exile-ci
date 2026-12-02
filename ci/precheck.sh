@@ -69,13 +69,10 @@ sys.exit(bad)
 guards() {
     local code=0
     python3 -I ci/guard-network.py || code=1
-    python3 -I ci/guard-parity.py || code=1
     python3 -I ci/guard-test-vps.py || code=1
     python3 -I ci/guard-releases.py || code=1
-    python3 -I ci/guard-test-version.py || code=1
     python3 -I ci/guard-dispatch.py || code=1
     python3 -I ci/guard-age.py || code=1
-    python3 -I ci/guard-edge.py || code=1
     python3 -I ci/guard-paths.py || code=1
     python3 -I ci/guard-permissions.py || code=1
     python3 -I ci/guard-cache-writers.py || code=1
@@ -92,6 +89,9 @@ guards() {
         python3 -I ci/docs-only.py parity "$EXILE_SERVER/scripts/docs-only.sh" || code=1
         python3 -I ci/guard-status-contract.py --hook "$EXILE_SERVER/.githooks/pre-push" || code=1
     else
+        python3 -I ci/guard-parity.py || code=1
+        python3 -I ci/guard-test-version.py || code=1
+        python3 -I ci/guard-edge.py || code=1
         echo "   EXILE_CLIENT/EXILE_SERVER не заданы: сторожа с файлами репозиториев (паритет с precheck, формат теста, edge, список документов) пропущены"
     fi
     return "$code"

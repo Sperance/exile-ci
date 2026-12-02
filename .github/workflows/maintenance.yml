@@ -465,31 +465,8 @@ jobs:
           persist-credentials: 'false'
           fetch-depth: 0
           java: '21'
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: playwright
-        with:
-          path: |
-            server/build/panel-check/node_modules
-            ~/.cache/ms-playwright
-          key: playwright-1.55.0-ubuntu-24.04
       - name: Playwright and Chromium
-        working-directory: server
-        env:
-          CACHE_HIT: ${{ steps.playwright.outputs.cache-hit }}
-        run: |
-          dir=build/panel-check
-          if [ "$CACHE_HIT" != true ]; then
-            mkdir -p "$dir"
-            bash ../ci/retry.sh read npm install --no-save --no-audit --no-fund --prefix "$dir" playwright@1.55.0
-            bash ../ci/retry.sh read node "$dir/node_modules/playwright/cli.js" install chromium
-          fi
-          # Репозиторий Microsoft отдаёт раннеру 403 - apt-get update падает на нём, а Chromium оттуда не нужен: убираем источник.
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
-          bash ../ci/retry.sh read node "$dir/node_modules/playwright/cli.js" install-deps chromium
-          echo "PANEL_CHECK_PLAYWRIGHT=$PWD/$dir/node_modules/playwright" >> "$GITHUB_ENV"
+        uses: ./.github/actions/panel-browser
       - name: Browser check of the whole panel
         working-directory: server
         run: bash ../ci/quiet.sh panel-full bash scripts/check.sh panel full
