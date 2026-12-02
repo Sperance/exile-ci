@@ -213,11 +213,10 @@ jobs:
       cancel-in-progress: ${{ needs.resolve.outputs.mode != 'check-wip' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # Место на раннере: Gradle на занятом раннере падает «Problems writing to Binary store ...»
-      - uses: ./.github/actions/free-disk
       # Версию сервера Gradle считает по истории (patch - число коммитов после правки server-version)
       - uses: ./.github/actions/source
         with:
+          keep-android-sdk: 'false'
           repo: ${{ env.SERVER_REPO }}
           sha: ${{ needs.resolve.outputs.sha }}
           token: ${{ secrets.SOURCE_TOKEN }}
@@ -260,10 +259,9 @@ jobs:
       cancel-in-progress: ${{ needs.resolve.outputs.mode != 'check-wip' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # Место на раннере: сборка панели ставит Chromium и запускает сервер
-      - uses: ./.github/actions/free-disk
       - uses: ./.github/actions/source
         with:
+          keep-android-sdk: 'false'
           repo: ${{ env.SERVER_REPO }}
           sha: ${{ needs.resolve.outputs.sha }}
           token: ${{ secrets.SOURCE_TOKEN }}
@@ -274,33 +272,8 @@ jobs:
           java: '21'
           # Пишущий кэш: панель собирает тот же сервер, classpath плагинов берётся из кэша, а не с портала Gradle.
           cache-writer: 'true'
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22
-      # Playwright и Chromium - из кэша по версии; системные библиотеки ставятся на каждом прогоне (на чистом раннере их нет).
-      # check.sh panel при заданном PANEL_CHECK_PLAYWRIGHT сам ничего не скачивает.
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        id: playwright
-        with:
-          path: |
-            server/build/panel-check/node_modules
-            ~/.cache/ms-playwright
-          key: playwright-1.55.0-ubuntu-24.04
       - name: Playwright and Chromium
-        working-directory: server
-        env:
-          CACHE_HIT: ${{ steps.playwright.outputs.cache-hit }}
-        run: |
-          dir=build/panel-check
-          if [ "$CACHE_HIT" != true ]; then
-            mkdir -p "$dir"
-            bash ../ci/retry.sh read npm install --no-save --no-audit --no-fund --prefix "$dir" playwright@1.55.0
-            bash ../ci/retry.sh read node "$dir/node_modules/playwright/cli.js" install chromium
-          fi
-          # Репозиторий Microsoft отдаёт раннеру 403 - apt-get update падает на нём, а Chromium оттуда не нужен: убираем источник.
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
-          bash ../ci/retry.sh read node "$dir/node_modules/playwright/cli.js" install-deps chromium
-          echo "PANEL_CHECK_PLAYWRIGHT=$PWD/$dir/node_modules/playwright" >> "$GITHUB_ENV"
+        uses: ./.github/actions/panel-browser
       - name: Browser check of the panel charts
         working-directory: server
         run: bash ../ci/quiet.sh panel bash scripts/check.sh panel
@@ -352,12 +325,10 @@ jobs:
           bash ci/quiet.sh oldest-client python3 ci/oldest-client.py server/rules/src/main/kotlin/com/sperance/exileforge/rules/wire/Protocol.kt || code=$?
           cat "$PUBLIC_NOTES" 2>/dev/null || true
           exit $code
-      # Место на раннере: job собирает сервер и тянет образ Mongo
-      - if: ${{ steps.oldest.outputs.tag != '' }}
-        uses: ./.github/actions/free-disk
       - if: ${{ steps.oldest.outputs.tag != '' }}
         uses: ./.github/actions/source
         with:
+          keep-android-sdk: 'false'
           sha: ${{ steps.oldest.outputs.tag }}
           token: ${{ secrets.SOURCE_TOKEN }}
           java: '21'
@@ -453,14 +424,11 @@ jobs:
             echo "digest=$digest" >> "$GITHUB_OUTPUT"
             echo "image of ${SHA:0:12} is already built and checked: no rebuild"
           fi
-      # Место на раннере: сборка образа (Gradle плюс Docker) - самый тяжёлый job, а Gradle на занятом раннере падает
-      # «Problems writing to Binary store ...». Чистка идёт до сборки, свободное место печатается в журнал.
-      - if: steps.existing.outputs.digest == ''
-        uses: ./.github/actions/free-disk
       # Вся история: patch версии - число коммитов после правки server-version, плюс список изменений в метке образа
       - if: steps.existing.outputs.digest == ''
         uses: ./.github/actions/source
         with:
+          keep-android-sdk: 'false'
           repo: ${{ env.SERVER_REPO }}
           sha: ${{ needs.resolve.outputs.sha }}
           token: ${{ secrets.SOURCE_TOKEN }}

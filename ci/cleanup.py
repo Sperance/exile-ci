@@ -179,7 +179,7 @@ def doomed_caches(caches, now):
         for index, cache in enumerate(family):
             idle = now - cache_time(cache) > timedelta(days=CACHE_IDLE_DAYS)
             (doomed if idle or index >= CACHE_FAMILY_KEEP else kept).append(cache)
-    total = sum(cache["size_in_bytes"] for cache in kept)
+    total = sum(cache["size_in_bytes"] for cache in caches) - sum(cache["size_in_bytes"] for cache in doomed)
     newest = {family[0]["id"] for family in by_family.values()}
     for cache in sorted(kept, key=cache_time):
         if total <= CACHE_BUDGET_BYTES:

@@ -1,0 +1,33 @@
+name: Panel browser
+description: Set up Node, Playwright and Chromium for panel checks
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      with:
+        node-version: 22
+    # Playwright и Chromium - из кэша по версии; системные библиотеки ставятся на каждом прогоне (на чистом раннере их нет).
+    # check.sh panel при заданном PANEL_CHECK_PLAYWRIGHT сам ничего не скачивает.
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      id: playwright
+      with:
+        path: |
+          server/build/panel-check/node_modules
+          ~/.cache/ms-playwright
+        key: playwright-1.55.0-ubuntu-24.04
+    - name: Playwright and Chromium
+      shell: bash
+      working-directory: server
+      env:
+        CACHE_HIT: ${{ steps.playwright.outputs.cache-hit }}
+      run: |
+        dir=build/panel-check
+        if [ "$CACHE_HIT" != true ]; then
+          mkdir -p "$dir"
+          bash ../ci/retry.sh read npm install --no-save --no-audit --no-fund --prefix "$dir" playwright@1.55.0
+          bash ../ci/retry.sh read node "$dir/node_modules/playwright/cli.js" install chromium
+        fi
+        # Репозиторий Microsoft отдаёт раннеру 403 - apt-get update падает на нём, а Chromium оттуда не нужен: убираем источник.
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
+        bash ../ci/retry.sh read node "$dir/node_modules/playwright/cli.js" install-deps chromium
+        echo "PANEL_CHECK_PLAYWRIGHT=$PWD/$dir/node_modules/playwright" >> "$GITHUB_ENV"

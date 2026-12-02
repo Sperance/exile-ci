@@ -28,6 +28,9 @@ inputs:
   fetch-depth:
     description: History depth (0 - all, with tags)
     default: '1'
+  keep-android-sdk:
+    description: Keep the Android SDK during runner disk cleanup
+    default: 'true'
   cache-writer:
     description: "'true' - the job saves the Gradle cache (build cache included) and its dependency cache; every job that resolves the buildscript classpath is a writer: the plugin markers (ktor, ktlint) exist on the Gradle Plugin Portal alone, the portal answers 404 under load, and a read-only job cannot repopulate its dependency cache after an eviction - it stays cold and fails on every run"
     default: 'false'
@@ -41,7 +44,7 @@ runs:
     # boost - сборке они не нужны. Android SDK остаётся: клиент собирает на нём.
     - uses: ./.github/actions/free-disk
       with:
-        android: 'true'
+        android: ${{ inputs.keep-android-sdk }}
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
         repository: ${{ inputs.repo }}
