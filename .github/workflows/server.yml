@@ -216,6 +216,7 @@ jobs:
       # Версию сервера Gradle считает по истории (patch - число коммитов после правки server-version)
       - uses: ./.github/actions/source
         with:
+          conditional-cleanup: 'true'
           keep-android-sdk: 'false'
           repo: ${{ env.SERVER_REPO }}
           sha: ${{ needs.resolve.outputs.sha }}
@@ -240,6 +241,9 @@ jobs:
       - name: Content and contract checks
         working-directory: server
         run: bash ../ci/quiet.sh checks bash scripts/check.sh all
+      - name: Disk after build
+        if: always()
+        run: df -h /
       - name: Encrypted log
         if: failure()
         uses: ./.github/actions/upload-log
@@ -261,6 +265,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/source
         with:
+          conditional-cleanup: 'true'
           keep-android-sdk: 'false'
           repo: ${{ env.SERVER_REPO }}
           sha: ${{ needs.resolve.outputs.sha }}
@@ -285,6 +290,9 @@ jobs:
           else
             echo "::notice::this server commit predates the player site browser check"
           fi
+      - name: Disk after build
+        if: always()
+        run: df -h /
       - name: Encrypted log
         if: failure()
         uses: ./.github/actions/upload-log
@@ -328,6 +336,7 @@ jobs:
       - if: ${{ steps.oldest.outputs.tag != '' }}
         uses: ./.github/actions/source
         with:
+          conditional-cleanup: 'true'
           keep-android-sdk: 'false'
           sha: ${{ steps.oldest.outputs.tag }}
           token: ${{ secrets.SOURCE_TOKEN }}
@@ -379,6 +388,9 @@ jobs:
           [ -f scripts/client_server_test.py ] || { echo "::notice::the oldest client has no scripts/client_server_test.py: compat check skipped"; exit 0; }
           bash ../ci/compat-patch.sh
           bash ../ci/quiet.sh compat python3 scripts/client_server_test.py
+      - name: Disk after build
+        if: always() && steps.oldest.outputs.tag != ''
+        run: df -h /
       - name: Seal reports
         if: ${{ always() && steps.oldest.outputs.tag != '' }}
         working-directory: src
@@ -456,6 +468,20 @@ jobs:
           SHA: ${{ needs.resolve.outputs.sha }}
           SOURCE_DATE_EPOCH: 0
         run: |
+          samples="$RUNNER_TEMP/image-disk-kib"
+          available_kib() { df -k --output=avail / | tail -1; }
+          available_kib > "$samples"
+          (while sleep 5; do available_kib >> "$samples"; done) &
+          sampler=$!
+          report_disk() {
+            kill "$sampler" 2>/dev/null || true
+            wait "$sampler" 2>/dev/null || true
+            available_kib >> "$samples"
+            awk 'NR == 1 {start = min = $1} $1 < min {min = $1} END {
+              printf "Image disk (GiB): start %.1f, finish %.1f, minimum sampled %.1f, peak growth %.1f\n", start/1048576, $1/1048576, min/1048576, (start-min)/1048576
+            }' "$samples"
+          }
+          trap report_disk EXIT
           # Сборка слоёв образа: без кэша конфигурации (Gradle пишет «Problems writing to Binary store ...», когда резолвится classpath
           # и падает кэш конфигурации) и с повторами после чистки временных файлов: портал Gradle под нагрузкой отвечает 404 на
           # маркеры плагинов, и через паузу он отвечает снова.

@@ -4,6 +4,9 @@
 name: Free the disk
 description: Frees the disk of the runner before a heavy build of the server and prints the free space
 inputs:
+  conditional-cleanup:
+    description: Skip cleanup when the runner has at least 64 GiB available
+    default: 'false'
   android:
     description: "'true' - keep the Android SDK of the runner image (the client build needs it)"
     default: 'false'
@@ -12,8 +15,17 @@ runs:
   steps:
     - name: Free the disk
       shell: bash
+      env:
+        CONDITIONAL_CLEANUP: ${{ inputs.conditional-cleanup }}
       run: |
         echo "disk before: $(df -h / | tail -1)"
+        if [[ "$CONDITIONAL_CLEANUP" == true ]]; then
+          available_kib=$(df -k --output=avail / | tail -1)
+          if (( available_kib >= 64 * 1024 * 1024 )); then
+            echo "At least 64 GiB available, skipping cleanup"
+            exit 0
+          fi
+        fi
         sudo rm -rf /opt/ghc /usr/share/dotnet /usr/local/share/boost
         if [ "${{ inputs.android }}" != "true" ]; then
           sudo rm -rf /usr/local/lib/android/sdk /usr/local/lib/android/tools /usr/local/lib/android/platform-tools

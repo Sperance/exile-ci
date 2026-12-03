@@ -4,6 +4,9 @@
 name: Private source
 description: Checks out a private repository (optionally with submodules) and sets up JDK and Gradle
 inputs:
+  conditional-cleanup:
+    description: Skip cleanup when the runner has at least 64 GiB available
+    default: 'false'
   sha:
     description: Commit to check out
     required: true
@@ -44,6 +47,7 @@ runs:
     # boost - сборке они не нужны. Android SDK остаётся: клиент собирает на нём.
     - uses: ./.github/actions/free-disk
       with:
+        conditional-cleanup: ${{ inputs.conditional-cleanup }}
         android: ${{ inputs.keep-android-sdk }}
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
