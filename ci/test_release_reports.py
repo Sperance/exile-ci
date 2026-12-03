@@ -15,6 +15,11 @@ import report_queue
 
 
 class ReleaseReportTest(unittest.TestCase):
+    def test_queue_accepts_an_empty_page_with_default_fields_omitted(self):
+        empty = SimpleNamespace(body=b'{"success":true,"data":{}}')
+        with patch.object(report_queue.net, "fetch", return_value=empty):
+            self.assertEqual(list(report_queue.open_reports("https://example.test", "fixture")), [])
+
     def test_queue_reads_each_page_with_original_filters_and_no_redirects(self):
         def page(items, **fields):
             return SimpleNamespace(body=json.dumps({"success": True, "data": {"items": items, **fields}}))

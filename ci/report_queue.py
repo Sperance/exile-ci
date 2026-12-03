@@ -21,7 +21,7 @@ def open_reports(base, token, **filters):
         if reply.get("success") is not True:
             raise ValueError("The report queue could not list open reports")
         page = reply["data"]
-        for report in page["items"]:
+        for report in page.get("items", []):
             number = report["number"]
             if not isinstance(number, int) or number <= previous:
                 raise ValueError("The report queue returned out-of-order numbers")
