@@ -44,6 +44,10 @@ name: Check wip
 on:
   workflow_dispatch:
     inputs:
+      force_full:
+        description: Run the Android gate and rebuild the server image even with matching inputs
+        type: boolean
+        default: false
       client_sha:
         description: 'Exact client SHA (empty uses the current shared wip head)'
         required: false
@@ -92,6 +96,7 @@ jobs:
     uses: ./.github/workflows/server.yml
     with:
       mode: check-wip
+      force_full: ${{ inputs.force_full }}
       sha: ${{ needs.resolve.outputs.server }}
     secrets: inherit
     # Права вызываемого workflow не выше вызывающего: вызванный workflow идёт с токеном вызывающего, и GitHub проверяет права
@@ -107,6 +112,7 @@ jobs:
     uses: ./.github/workflows/client.yml
     with:
       mode: check-wip
+      force_full: ${{ inputs.force_full }}
       sha: ${{ needs.resolve.outputs.client }}
       client_ref: ${{ needs.resolve.outputs.client_ref }}
       server_ref: ${{ needs.resolve.outputs.server_ref }}
