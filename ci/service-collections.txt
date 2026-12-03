@@ -8,6 +8,8 @@ ReportShot
 ReportFight
 ReportRemoval
 StandBinding
+InterfaceOpeningDay
+InterfaceOpeningReceipt
 Sanction
 AppealToken
 UserDevice
