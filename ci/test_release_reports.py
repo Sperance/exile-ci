@@ -20,6 +20,12 @@ class ReleaseReportTest(unittest.TestCase):
         with patch.object(report_queue.net, "fetch", return_value=empty):
             self.assertEqual(list(report_queue.open_reports("https://example.test", "fixture")), [])
 
+    def test_queue_refuses_invalid_items_instead_of_reporting_zero_crashes(self):
+        invalid = SimpleNamespace(body=b'{"success":true,"data":{"items":{}}}')
+        with patch.object(report_queue.net, "fetch", return_value=invalid):
+            with self.assertRaisesRegex(ValueError, "invalid list"):
+                list(report_queue.open_reports("https://example.test", "fixture", labels="crash,auto"))
+
     def test_queue_reads_each_page_with_original_filters_and_no_redirects(self):
         def page(items, **fields):
             return SimpleNamespace(body=json.dumps({"success": True, "data": {"items": items, **fields}}))
