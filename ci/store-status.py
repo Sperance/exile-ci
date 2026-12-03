@@ -8,8 +8,8 @@
                                                       предупреждение, отчёт повторит почасовой запуск.
 
 Окружение: SERVER_URL и RELEASE_STATUS_TOKEN (нет любого - отчётов нет, прогон зелёный), PLAY_SERVICE_ACCOUNT_JSON, RUSTORE_KEY_ID,
-RUSTORE_PRIVATE_KEY, EXILEFORGE_TOKEN (проверка падений), GITHUB_TOKEN, GITHUB_REPOSITORY, APP_ID. Вывод перехватывает ci/quiet.sh.
-Выкладка Play: сборка на 20% не меньше суток, падений `crash`+`auto` с её выхода не больше CRASH_LIMIT - выкладка идёт на 100%.
+RUSTORE_PRIVATE_KEY, EXILEFORGE_TOKEN, REPORTS_WORK_TOKEN, GITHUB_TOKEN, GITHUB_REPOSITORY, APP_ID. Вывод перехватывает ci/quiet.sh.
+Выкладка Play: сборка на 20% не меньше суток, открытых боевых падений `crash`+`auto` с её выхода не больше CRASH_LIMIT - выкладка идёт на 100%.
 Отчёт PLAY - по худшей из дорожек production и PLAY_TRACK (меньшая доля, при равной - старшая сборка); в отчёте у сборки форма контента
 (`contentSchema`) и обязательность (`mandatory`) из update.json релиза.
 """
@@ -17,11 +17,11 @@ import os
 import sys
 import time
 
-from store_common import Catalog, build_entry, get_json, load_update, parse_time, post_report, say, server_ready
+from report_queue import open_reports
+from store_common import Catalog, build_entry, load_update, post_report, say, server_ready
 
 PROMOTE_AFTER_MS = 24 * 3600 * 1000
 CRASH_LIMIT = 3
-CLIENT_REPO = "Sperance/ExileForge"
 
 
 def entry_build(update, availability, published_at=None):
@@ -36,17 +36,11 @@ def report_direct(update, attempts=1):
 
 
 def crash_count(since_ms):
-    """Открытые Issues ExileForge с метками crash и auto, созданные после since_ms. None - проверить нельзя (нет токена)."""
-    token = os.environ.get("EXILEFORGE_TOKEN", "").strip()
+    token = os.environ.get("REPORTS_WORK_TOKEN", "").strip()
     if not token:
         return None
-    count, page = 0, 1
-    while True:
-        issues = get_json(f"https://api.github.com/repos/{CLIENT_REPO}/issues?labels=crash,auto&state=open&per_page=100&page={page}", token)
-        count += sum(1 for i in issues if "pull_request" not in i and parse_time(i["created_at"]) >= since_ms)
-        if len(issues) < 100:
-            return count
-        page += 1
+    reports = open_reports(os.environ["SERVER_URL"], token, labels="crash,auto", withoutLabels="test,stand:test", since=since_ms)
+    return sum(1 for report in reports if report["openedAt"] >= since_ms)
 
 
 def settle_rollout(play, track, release, update, availability):
@@ -59,7 +53,7 @@ def settle_rollout(play, track, release, update, availability):
         return availability
     crashes = crash_count(update["publishedAt"])
     if crashes is None:
-        say("::notice::PLAY: promotion held: EXILEFORGE_TOKEN is missing, crashes cannot be checked")
+        say("::notice::PLAY: promotion held: REPORTS_WORK_TOKEN is missing, crashes cannot be checked")
     elif crashes > CRASH_LIMIT:
         say(f"::warning::PLAY: promotion to 100% halted: {crashes} open crash reports since the release (limit {CRASH_LIMIT})")
     else:

@@ -5,13 +5,38 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import release_state
+import report_queue
 
 
 class ReleaseReportTest(unittest.TestCase):
+    def test_queue_reads_each_page_with_original_filters_and_no_redirects(self):
+        def page(items, **fields):
+            return SimpleNamespace(body=json.dumps({"success": True, "data": {"items": items, **fields}}))
+
+        pages = [page([{"number": 42}], next=42), page([{"number": 58}])]
+        with patch.object(report_queue.net, "fetch", side_effect=pages) as fetch:
+            reports = list(report_queue.open_reports("https://example.test", "fixture", labels="crash,auto", withoutLabels="test,stand:test"))
+        self.assertEqual([report["number"] for report in reports], [42, 58])
+        for call in fetch.call_args_list:
+            query = parse_qs(urlsplit(call.args[0]).query)
+            self.assertEqual(query["state"], ["open"])
+            self.assertEqual(query["labels"], ["crash,auto"])
+            self.assertEqual(query["withoutLabels"], ["test,stand:test"])
+            self.assertFalse(call.kwargs["follow_redirects"])
+        self.assertEqual(query["after"], ["42"])
+
+    def test_release_preview_reads_the_report_queue(self):
+        with patch.dict(os.environ, {"REPORTS_API_URL": "https://example.test", "REPORTS_WORK_TOKEN": "fixture"}):
+            with patch.object(release_state, "open_reports", return_value=[{"number": 43}]) as reports:
+                self.assertEqual(release_state.open_report_numbers([42, 43]), [43])
+                reports.assert_called_once_with("https://example.test", "fixture", numbers="42,43")
+
     def test_numbers_from_different_queues_never_share_a_release_target(self):
         repo = "owner/client"
         client = ["Issue: #42\nReport-Queue: test", "Issue: #43\nReport-Queue: prod", "Issue: #44"]

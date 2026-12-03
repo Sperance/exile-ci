@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "telegram"))
 import net
 import notes
+from report_queue import open_reports
 from store_common import say
 
 NOTES_PATH = "RELEASE_NOTES.md"
@@ -275,15 +276,21 @@ def next_versions(last):
     return {bump: module.next_version(last, bump) for bump in ("patch", "minor")}
 
 
-def open_issues(numbers, repo):
-    if not os.environ.get("GH_TOKEN"):
-        return numbers
-    still = []
-    for number in numbers:
-        done = net.run(net.READ, ["gh", "issue", "view", str(number), "-R", repo, "--json", "state", "--jq", ".state"], capture_output=True, text=True)
-        if done.returncode != 0 or done.stdout.strip() == "OPEN":
-            still.append(number)
-    return still
+def open_report_numbers(numbers):
+    if not numbers:
+        return []
+    base = os.environ.get("REPORTS_API_URL", "").strip()
+    token = os.environ.get("REPORTS_WORK_TOKEN", "").strip()
+    if not base or not token:
+        raise Unreadable("Report queue URL or work token is missing")
+    try:
+        still = []
+        for start in range(0, len(numbers), 200):
+            requested = numbers[start:start + 200]
+            still.extend(report["number"] for report in open_reports(base, token, numbers=",".join(map(str, requested))))
+        return still
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise Unreadable("Could not read open reports for the release preview") from error
 
 
 def command_preview(args):
@@ -292,7 +299,7 @@ def command_preview(args):
     minor = [v for v in trailer_values(client + server, "Bump") if v.lower().startswith("minor")]
     advice = "minor" if minor else "patch"
     versions = next_versions(args.last)
-    numbers = open_issues(issue_numbers(client, server, args.repo), args.repo)
+    numbers = open_report_numbers(issue_numbers(client, server, args.repo))
     deployed = listed(args.deployed)
     baseline = deployed_baseline(args.srv, args.srv_head, deployed)
     raised_now = raised(schemas(args.srv, baseline or args.srv_head), schemas(args.srv, args.srv_head))
@@ -306,7 +313,7 @@ def command_preview(args):
            f"- Последний выпуск: {args.last}. Совет: **{advice}** → {versions[advice]} (patch → {versions['patch']}, minor → {versions['minor']}); "
            f"трейлеров `Bump: minor` с прошлого выпуска: {len(minor)}",
            f"- Обновление обязательное: **{'да' if mandatory else 'нет'}**",
-           f"- Issues к закрытию (открытые, по трейлерам клиента и сервера): {', '.join(f'#{n}' for n in numbers) or 'нет'}",
+           f"- Открытые отчёты, упомянутые в коммитах клиента и сервера: {', '.join(f'#{n}' for n in numbers) or 'нет'}",
            f"- Вайпы игровых коллекций с прошлого выката сервера: {', '.join(f'{n} {a}→{b}' for n, (a, b) in sorted(raised_now.items())) or 'нет'}"
            f"{'' if baseline else ' (выкат сервера не отмечен: считано от рабочей ветки)'}",
            f"- Пунктов «[сервер]», что ещё не выходили отдельным постом: {len(unposted)}", ""]

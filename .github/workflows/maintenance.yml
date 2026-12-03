@@ -130,6 +130,7 @@ jobs:
       RUSTORE_KEY_ID: ${{ secrets.RUSTORE_KEY_ID }}
       RUSTORE_PRIVATE_KEY: ${{ secrets.RUSTORE_PRIVATE_KEY }}
       EXILEFORGE_TOKEN: ${{ secrets.EXILEFORGE_TOKEN }}
+      REPORTS_WORK_TOKEN: ${{ secrets.REPORTS_WORK_TOKEN }}
     steps:
       - id: gate
         run: |

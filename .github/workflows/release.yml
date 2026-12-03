@@ -374,7 +374,8 @@ jobs:
           bash ci/quiet.sh clone-server bash ci/retry.sh read git clone -q --filter=blob:none --no-checkout --branch "$SERVER_BRANCH" "https://x-access-token:$SOURCE@github.com/Sperance/ktor-bestgame.git" srv
       - name: Preview
         env:
-          GH_TOKEN: ${{ secrets.EXILEFORGE_TOKEN }}
+          REPORTS_API_URL: ${{ vars.SERVER_URL }}
+          REPORTS_WORK_TOKEN: ${{ secrets.REPORTS_WORK_TOKEN }}
           REPO_TOKEN: ${{ github.token }}
           PUBLIC_NOTES: ${{ runner.temp }}/preview-public.txt
         run: |

@@ -93,13 +93,19 @@ def default_mode(method):
     return {"GET": READ, "HEAD": READ, "PUT": IDEMPOTENT, "PATCH": IDEMPOTENT, "DELETE": IDEMPOTENT}.get(method.upper(), ONCE)
 
 
-def fetch(url, *, method="GET", data=None, headers=None, timeout=60, mode=None, delays=DELAYS):
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, target):
+        return None
+
+
+def fetch(url, *, method="GET", data=None, headers=None, timeout=60, mode=None, delays=DELAYS, follow_redirects=True):
     """Ответ по адресу: Response(status, headers, body). Код 4xx и 5xx после повторов - urllib.error.HTTPError."""
     mode = mode or default_mode(method)
+    open_url = urllib.request.urlopen if follow_redirects else urllib.request.build_opener(_NoRedirect()).open
 
     def call():
         request = urllib.request.Request(url, data=data, method=method, headers=headers or {})
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with open_url(request, timeout=timeout) as response:
             return Response(response.status, response.headers, response.read())
 
     return attempt_all(call, mode, delays)
