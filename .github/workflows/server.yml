@@ -55,6 +55,9 @@ on:
     types: [ server-push, server-deploy ]
   workflow_call:
     inputs:
+      force_full:
+        type: boolean
+        default: true
       mode:
         type: string
         default: check-wip
@@ -425,14 +428,33 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve image build inputs
+        id: recipe
+        if: needs.resolve.outputs.mode == 'check-wip' && github.ref == 'refs/heads/main'
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          base=mirror.gcr.io/library/eclipse-temurin:21-jre
+          if [[ -n ${ImageVersion:-} ]] && digest=$(docker buildx imagetools inspect "$base" --format '{{.Manifest.Digest}}' 2>/dev/null) && [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "base=$base@$digest" >> "$GITHUB_OUTPUT"
+            echo "key=$(bash ci/reuse-key.sh image "$SHA" "$base@$digest")" >> "$GITHUB_OUTPUT"
+          fi
       - name: Image already built by Check wip
         id: existing
         env:
+          KEY: ${{ steps.recipe.outputs.key }}
+          FULL: ${{ inputs.force_full }}
           MODE: ${{ needs.resolve.outputs.mode }}
           SHA: ${{ needs.resolve.outputs.sha }}
         run: |
-          [ "$MODE" = push ] || exit 0
+          if [[ $MODE != push ]]; then
+            [[ $MODE == check-wip && $FULL == false && -n $KEY ]] || exit 0
+          fi
           if digest=$(docker buildx imagetools inspect "$IMAGE:$SHA" --format '{{.Manifest.Digest}}' 2>/dev/null) && [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            if [[ $MODE == check-wip ]]; then
+              label=$(docker buildx imagetools inspect "$IMAGE@$digest" --format '{{index .Image.Config.Labels "io.exileforge.ci.recipe"}}' 2>/dev/null) || exit 0
+              [[ $label == "$KEY" ]] || exit 0
+            fi
             echo "digest=$digest" >> "$GITHUB_OUTPUT"
             echo "image of ${SHA:0:12} is already built and checked: no rebuild"
           fi
@@ -467,6 +489,8 @@ jobs:
         env:
           SHA: ${{ needs.resolve.outputs.sha }}
           SOURCE_DATE_EPOCH: 0
+          PINNED_BASE: ${{ steps.recipe.outputs.base }}
+          RECIPE_KEY: ${{ steps.recipe.outputs.key }}
         run: |
           samples="$RUNNER_TEMP/image-disk-kib"
           available_kib() { df -k --output=avail / | tail -1; }
@@ -508,7 +532,11 @@ jobs:
           REVISION=$SHA
           export SERVER_VERSION API_REVISION CHANGELOG REVISION
           echo "server $SERVER_VERSION, API $API_REVISION"
-          bash ../ci/quiet.sh image docker buildx build . --provenance=false \
+          recipe_args=()
+          if [[ -n $RECIPE_KEY && ! -f Dockerfile.dockerignore ]] && python3 -I ../ci/pin-image-base.py Dockerfile "$PINNED_BASE" "$RUNNER_TEMP/ci-pinned.Dockerfile"; then
+            recipe_args=(--file "$RUNNER_TEMP/ci-pinned.Dockerfile" --label "io.exileforge.ci.recipe=$RECIPE_KEY")
+          fi
+          bash ../ci/quiet.sh image docker buildx build . "${recipe_args[@]}" --provenance=false \
             --metadata-file "$RUNNER_TEMP/build-meta.json" \
             --output "type=image,name=$IMAGE:build-$SHA,push=true,rewrite-timestamp=true" \
             --build-arg REVISION --build-arg SERVER_VERSION --build-arg API_REVISION --build-arg CHANGELOG

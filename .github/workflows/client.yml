@@ -64,6 +64,9 @@ on:
     types: [ client-push ]
   workflow_call:
     inputs:
+      force_full:
+        type: boolean
+        default: true
       mode:
         type: string
         default: check-wip
@@ -407,6 +410,8 @@ jobs:
     concurrency:
       group: client-app${{ needs.changes.outputs.suffix }}
       cancel-in-progress: ${{ needs.changes.outputs.suffix == '' }}
+    outputs:
+      verified_key: ${{ steps.verified.outputs.key }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/source
@@ -414,15 +419,40 @@ jobs:
           sha: ${{ needs.changes.outputs.sha }}
           token: ${{ secrets.SOURCE_TOKEN }}
           cache-writer: 'true'
+      - name: Android verification key
+        id: identity
+        if: needs.changes.outputs.mode == 'check-wip' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          if [[ -n ${ImageVersion:-} && -s "$JAVA_HOME/release" ]]; then
+            key=$(bash ci/reuse-key.sh app "$(git -C src rev-parse HEAD)" "$(sha256sum < "$JAVA_HOME/release")")
+            echo "key=$key" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: previous
+        if: steps.identity.outputs.key != '' && !inputs.force_full
+        continue-on-error: true
+        with:
+          key: ${{ steps.identity.outputs.key }}
+          path: green
+          lookup-only: true
       # lintDirectRelease также компилирует Kotlin варианта directRelease.
       - name: Android Lint
+        if: steps.previous.outcome != 'success' || steps.previous.outputs.cache-hit != 'true'
         working-directory: src
         run: bash ../ci/quiet.sh app bash scripts/check.sh app-lint
       - name: QA flavor compiles
+        if: steps.previous.outcome != 'success' || steps.previous.outputs.cache-hit != 'true'
         working-directory: src
         run: |
           . ../ci/build-tasks.env
           bash ../ci/quiet.sh app-qa-compile bash gradlew "$QA_COMPILE_TASK"
+      - name: Record completed Android checks
+        id: verified
+        if: steps.identity.outputs.key != '' && (steps.previous.outcome != 'success' || steps.previous.outputs.cache-hit != 'true')
+        env:
+          KEY: ${{ steps.identity.outputs.key }}
+        run: echo "key=$KEY" >> "$GITHUB_OUTPUT"
       - name: Encrypted log
         if: failure()
         uses: ./.github/actions/upload-log
@@ -901,6 +931,12 @@ jobs:
     steps:
       - name: Green tree file
         run: mkdir -p green && echo "$TREE" > green/tree
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: needs.app.result == 'success' && needs.app.outputs.verified_key != ''
+        continue-on-error: true
+        with:
+          path: green
+          key: ${{ needs.app.outputs.verified_key }}
       - if: ${{ needs.core.result == 'success' || needs.changes.outputs.trusted == 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
