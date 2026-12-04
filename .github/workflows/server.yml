@@ -29,9 +29,10 @@
 # После выката сервера с выпуском клиента (job `deploy`, вход version) job `balance` переносит слепок баланса и текстов клиента теста в бой
 # (test-to-prod; отказ, если код различается, - красный); без этого переноса выкат идёт, когда выпуск мимо теста (вход skip_test).
 # После выката (job `deploy`): коммит отмечается тегом server-deployed/<sha> в этом репозитории (от него считаются «с прошлого выката»:
-# вайпы игровых коллекций в check-wip, Issues серверных коммитов). После отдельного выката сервера (вход version пуст) выходят «Важное»
-# и новые пункты «[сервер]» заметок в «Обновления»
+# вайпы игровых коллекций в check-wip, Issues серверных коммитов). После отдельного выката сервера (вход version пуст) выходят новые пункты
+# «[сервер]» заметок в «Обновления»
 # (telegram-server-notes.yml) и закрытие Issues серверных коммитов с прошлого выката меткой «сервер <дата>» (ci/close-server-issues.sh).
+# «Важное» клиентского выпуска публикует telegram.yml после подтверждения RuStore и публичной истории; выкат сервера его не вызывает.
 # Образ уходит в приватный пакет ghcr.io/sperance/ktor-bestgame черновым тегом :build-<sha>, после зелёных проверок получает
 # :<sha> и :<ветка>; на VPS по SSH запускается deploy/update.sh сервера с этим sha.
 # Перед деплоем (job `deploy`) - защита ci/deploy-guard.py: сервер не выкатывается, если отрежет самую старую сборку, ещё лежащую в
@@ -43,9 +44,9 @@
 # Trivy (зависимости и образ сервера) здесь не идёт: раз в неделю его гоняет задача `scan` maintenance.yml.
 # Секреты: SOURCE_TOKEN, DEPLOY_HOST, DEPLOY_SSH_KEY, GH_ISSUES_TOKEN, REPORTS_WORK_TOKEN и REPORTS_RELAY_TOKEN (очередь отчётов: уходят серверу вторым и третьим словом stdin после GH_ISSUES_TOKEN; пусто - сервер оставляет прежние) (deploy-test: DEPLOY_SSH_KEY_TEST вместо DEPLOY_SSH_KEY; оба ключа - только jobs `balance` и `test-base`). Переменные: GOOGLE_WEB_CLIENT_ID (идентификатор клиента Google, не секрет: четвёртым словом stdin; пусто - вход через Google выключен), VPS_HOST_KEY, LOG_AGE_RECIPIENT, TEST_SERVER_URL (только deploy-test).
 # Пакету в GHCR выдан доступ этого репозитория (Package settings - Manage Actions access - Write).
-# Запуск других workflow (telegram-important.yml, telegram-server-notes.yml, client.yml cache) - только через ci/dispatch-wait.sh: вызывающий job ждёт итог запущенного прогона и краснеет,
+# Запуск других workflow (telegram-server-notes.yml, client.yml cache) - только через ci/dispatch-wait.sh: вызывающий job ждёт итог запущенного прогона и краснеет,
 # если тот красный (посты в Telegram - DISPATCH_WAIT_SOFT, предупреждение со ссылкой). Запущенный workflow объявляет вход `caller` и несёт его в run-name. Тупиков нет: `deploy` (группа deploy)
-# ждёт telegram-important / telegram-server-notes (свои группы); `refresh-cache` (без группы) ждёт client.yml cache (client-changes-cache, gradle-cache), а тот не ждёт ни этот прогон, ни
+# ждёт telegram-server-notes (своя группа); `refresh-cache` (без группы) ждёт client.yml cache (client-changes-cache, gradle-cache), а тот не ждёт ни этот прогон, ни
 # release клиента (job `release` держит группу `release`, которой у cache нет; gradle-cache прогона release стартует только после `release`).
 name: Server
 run-name: Server ${{ inputs.mode || github.event.action }} ${{ inputs.caller }}
@@ -593,7 +594,7 @@ jobs:
     needs: [ resolve, image, mark ]
     if: ${{ !cancelled() && needs.resolve.result == 'success' && (needs.resolve.outputs.mode == 'deploy' || (needs.resolve.outputs.mode == 'rebuild' && needs.mark.result == 'success')) }}
     runs-on: ubuntu-24.04
-    # Включает ожидание постов в Telegram (telegram-important, telegram-server-notes)
+    # Включает ожидание постов в Telegram (telegram-server-notes)
     timeout-minutes: 30
     outputs:
       deployed: ${{ steps.deploy.outcome == 'success' }}
@@ -604,7 +605,7 @@ jobs:
       # Метки server-deployed/<sha> и выката для клиентского объявления
       contents: write
       packages: write
-      # Запуск постов (telegram-important.yml, telegram-server-notes.yml)
+      # Запуск постов (telegram-server-notes.yml)
       actions: write
     env:
       SHA: ${{ needs.resolve.outputs.sha }}
@@ -787,15 +788,16 @@ jobs:
           ref="tags/server-release-deployed/v$VERSION"
           bash ci/retry.sh idem gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/$ref" -f sha="$GITHUB_SHA" --silent \
             || bash ci/retry.sh read gh api "repos/$GITHUB_REPOSITORY/git/ref/$ref" --silent
-      # Telegram-посты клиентского выпуска подхватывает очередь после подтверждения RuStore и публичной истории.
-      - name: Announce the important news
+      # Выкат сервера без клиента - пост новых пунктов «[сервер]» заметок в «Обновления» (telegram-server-notes.yml). «Важное»
+      # клиентского выпуска публикует telegram.yml после подтверждения RuStore и публичной истории: здесь оно не вызывается,
+      # один текст - один пост.
+      - name: Announce the server notes
         if: ${{ steps.client.outputs.ready == 'true' && inputs.version == '' && inputs.skip_telegram != true }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           DISPATCH_WAIT_SOFT: '1'
         run: |
-          bash ci/dispatch-wait.sh telegram-important.yml main -f sha="$SHA"
           bash ci/dispatch-wait.sh telegram-server-notes.yml main
       - name: Encrypted log
         if: failure()
