@@ -712,13 +712,17 @@ jobs:
           fi
           body=$(bash ci/retry.sh read curl -sS --max-time 20 -X POST -H "Authorization: Bearer $REPORTS_RELAY_TOKEN" -H 'Content-Type: application/json' \
             -d '{"op":"ISSUE","number":1}' "${SERVER_URL%/}/api/v1/reports-relay" || true)
-          if printf '%s' "$body" | grep -qE '"errorCode":"(RQ_|BUG_)'; then
+          if printf '%s' "$body" | grep -qE '"errorCode":"(RQ_002|AUTH_)'; then
+            echo "relay=-" >> "$GITHUB_OUTPUT"
+            echo "::warning::the prod server does not accept the report relay key: the test stand keeps its own report queue"
+            echo "- релей отчётов: **бой не принимает ключ** — тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
+          elif printf '%s' "$body" | grep -qE '"errorCode":"(RQ_|BUG_)'; then
             echo "relay=$REPORTS_RELAY_TOKEN" >> "$GITHUB_OUTPUT"
             echo "- релей отчётов: бой принимает ключ" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "relay=-" >> "$GITHUB_OUTPUT"
-            echo "::warning::the prod server does not accept the report relay key: the test stand keeps its own report queue"
-            echo "- релей отчётов: **бой не принимает ключ** — тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::the prod server does not answer the report relay: the test stand keeps its own report queue"
+            echo "- релей отчётов: **бой не отвечает** — тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Update the server on the VPS
@@ -929,13 +933,17 @@ jobs:
           fi
           body=$(bash ci/retry.sh read curl -sS --max-time 20 -X POST -H "Authorization: Bearer $REPORTS_RELAY_TOKEN" -H 'Content-Type: application/json' \
             -d '{"op":"ISSUE","number":1}' "${SERVER_URL%/}/api/v1/reports-relay" || true)
-          if printf '%s' "$body" | grep -qE '"errorCode":"(RQ_|BUG_)'; then
+          if printf '%s' "$body" | grep -qE '"errorCode":"(RQ_002|AUTH_)'; then
+            echo "relay=-" >> "$GITHUB_OUTPUT"
+            echo "::warning::the prod server does not accept the report relay key: the test stand keeps its own report queue"
+            echo "- релей отчётов: **бой не принимает ключ** — тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
+          elif printf '%s' "$body" | grep -qE '"errorCode":"(RQ_|BUG_)'; then
             echo "relay=$REPORTS_RELAY_TOKEN" >> "$GITHUB_OUTPUT"
             echo "- релей отчётов: бой принимает ключ" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "relay=-" >> "$GITHUB_OUTPUT"
-            echo "::warning::the prod server does not accept the report relay key: the test stand keeps its own report queue"
-            echo "- релей отчётов: **бой не принимает ключ** — тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::the prod server does not answer the report relay: the test stand keeps its own report queue"
+            echo "- релей отчётов: **бой не отвечает** — тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Verify approved QA refs before deployment
         if: ${{ inputs.qa_refs != '' || inputs.qa_run != '' }}
