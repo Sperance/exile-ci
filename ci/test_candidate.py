@@ -281,3 +281,30 @@ class MaintenanceLeaseTest(TestCase):
                 self.assertEqual(git(remote, "rev-parse", "refs/heads/wip-test"), current)
                 current_lease = branches.delete_checked("ExileForge", "token", local, "wip-test", current)
                 self.assertEqual(current_lease.returncode, 0, current_lease.stderr)
+
+    def test_kept_branches_stay_out_of_the_public_summary(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            summary = root / "summary.md"
+            kept_report = root / "kept" / "branches-kept.txt"
+
+            def fake_sweep(repo, wanted, force, count, kept):
+                count["kept"] = 1
+                kept.append((f"wip-private-{repo.lower()}", {"a" * 40: "subject of unlanded work"}))
+
+            previous = os.getcwd()
+            os.chdir(root)
+            try:
+                with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}, clear=False), patch.object(
+                    branches, "sweep", side_effect=fake_sweep
+                ):
+                    branches.main()
+            finally:
+                os.chdir(previous)
+            public = summary.read_text(encoding="utf-8")
+            self.assertNotIn("wip-private", public)
+            self.assertNotIn("subject of unlanded work", public)
+            self.assertIn("kept branches with unlanded work: 3", public)
+            sealed = kept_report.read_text(encoding="utf-8")
+            self.assertIn("wip-private-exileforge", sealed)
+            self.assertIn("subject of unlanded work", sealed)

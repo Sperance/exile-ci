@@ -12,7 +12,8 @@ EXILEFORGE_TOKEN для ExileForge и ktor-bestgame (нужен Contents: write)
 
 Окружение: DRAFTS - пары `репозиторий:ветка` через пробел (пусто - все wip-*, claude/* и dependabot/* трёх репозиториев), FORCE=true - без проверки влития
 (только с явным DRAFTS), SOURCE_TOKEN, EXILEFORGE_TOKEN, GITHUB_TOKEN, GITHUB_STEP_SUMMARY.
-В публичный журнал - только счётчики; в сводку прогона - счётчики и оставленные ветки с их неприземлёнными коммитами (решение владельца нужно по ним).
+В публичный журнал и в сводку прогона - только счётчики; оставленные ветки с их неприземлёнными коммитами пишутся в kept/branches-kept.txt,
+который задача запечатывает в артефакт (сводка публичного репозитория видна всем, решение владельца принимается по списку из артефакта).
 Использование: ci/branches.py
 """
 import base64
@@ -121,15 +122,21 @@ def main():
             continue
         sweep(repo, wanted, force, counts[repo], kept[repo])
     lines = [f"{repo}: deleted {c['deleted']}, kept (not integrated) {c['kept']}, refused {c['refused']}" for repo, c in counts.items()]
+    kept_total = sum(len(branches) for branches in kept.values())
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as file:
             file.write("### Branch drafts and session branches\n" + "\n".join(f"- {line}" for line in lines) + "\n")
+            if kept_total:
+                file.write(f"- kept branches with unlanded work: {kept_total}, the list is in the sealed artifact `branches-log`\n")
+    if kept_total:
+        os.makedirs("kept", exist_ok=True)
+        with open("kept/branches-kept.txt", "w", encoding="utf-8") as file:
             for repo, branches in kept.items():
                 for branch, commits in branches:
-                    file.write(f"- {repo}: `{branch}` keeps {len(commits)} unlanded commit(s)\n")
+                    file.write(f"{repo}: {branch} keeps {len(commits)} unlanded commit(s)\n")
                     for sha, subject in commits.items():
-                        file.write(f"  - `{sha[:12]}` {subject}\n")
+                        file.write(f"  {sha[:12]} {subject}\n")
 
 
 def sweep(repo, wanted, force, count, kept):
