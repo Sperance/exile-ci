@@ -62,6 +62,33 @@ class AnnouncementTests(unittest.TestCase):
         self.assertEqual(a.rustore_match([version(-1), version(-1, version_id=81)], TAG[1:], 500, None), (None, None))
         self.assertEqual(a.rustore_match([version(status="PREVIOUS_ACTIVE")], TAG[1:], 500, None), (None, None))
 
+    def test_important_news_requires_both_deploy_marks_and_publication(self):
+        release = {"tag_name": TAG, "assets": [INTENT]}
+        deploy_refs = (a.DEPLOY_PREFIX + TAG, f"refs/tags/server-deployed/{PIN}")
+        ledger = Mock()
+        ledger.read.return_value = None, {}
+        versions = Mock(return_value=[version(status="MODERATION")])
+        with patch.object(a, "release_metadata", return_value=release), \
+                patch.object(a, "enrolled_releases", return_value=[release]), \
+                patch.object(a.net, "get_json", return_value=a.intent(TAG, PIN)), \
+                patch.object(a, "confirmed_release", return_value=(90, "Заметки", TAG[1:], 500)), \
+                patch.object(a, "website_has", return_value=True) as website:
+            ledger.refs.return_value = {deploy_refs[0]: PIN}
+            with self.assertRaisesRegex(a.Hold, "deployment"):
+                a.important_ready(ledger, versions, TAG, PIN)
+            versions.assert_not_called()
+            ledger.refs.return_value = dict.fromkeys(deploy_refs, PIN)
+            for tag in (TAG, ""):
+                with self.assertRaisesRegex(a.Hold, "not ACTIVE"):
+                    a.important_ready(ledger, versions, tag, PIN)
+            website.assert_not_called()
+            versions.return_value = [version()]
+            website.return_value = False
+            with self.assertRaisesRegex(a.Hold, "public update history"):
+                a.important_ready(ledger, versions, TAG, PIN)
+            website.return_value = True
+            a.important_ready(ledger, versions, TAG, PIN)
+
     def test_only_a_site_entry_of_the_exact_allowed_release_passes(self):
         with patch.object(a.net, "fetch", return_value=SimpleNamespace(status=200, body=PAGE)):
             with patch.object(a.net, "get_json", side_effect=[OSError(), [ROW]]):
@@ -147,9 +174,10 @@ class LedgerTests(unittest.TestCase):
         self.assertIsNotNone(self.ledger.replace(TAG, None, self.pending))
 
     def mark_deployed(self):
-        ref = a.DEPLOY_PREFIX + TAG
-        self.ledger.git("update-ref", ref, self.ledger.read(TAG)[0])
-        a.net.run(a.net.ONCE, ["git", "push", self.ledger.remote, ref], capture_output=True, check=True)
+        refs = (a.DEPLOY_PREFIX + TAG, f"refs/tags/server-deployed/{PIN}")
+        for ref in refs:
+            self.ledger.git("update-ref", ref, self.ledger.read(TAG)[0])
+        a.net.run(a.net.ONCE, ["git", "push", self.ledger.remote, *refs], capture_output=True, check=True)
 
     def test_compare_and_swap_lets_only_one_concurrent_claim_through(self):
         oid, pending = self.ledger.read(TAG)
@@ -203,7 +231,7 @@ class LedgerTests(unittest.TestCase):
             bot.return_value.call.return_value = VERIFIED_MESSAGE
             self.assertEqual(a.main("queued"), 0)
             self.assertIsNone(a.main("select"))
-            self.assertEqual(Path("output.txt").read_text(), f"tag={TAG}\n")
+            self.assertEqual(Path("output.txt").read_text(), f"tag={TAG}\nserver={PIN}\n")
             self.assertEqual(self.ledger.read(TAG)[1]["state"], "pending")
             with patch.dict(os.environ, {"TAG": TAG}):
                 self.assertIsNone(a.main("post"))

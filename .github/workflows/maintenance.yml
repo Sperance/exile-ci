@@ -141,7 +141,7 @@ jobs:
           echo "enabled=true" >> "$GITHUB_OUTPUT"
           if [ -n "$PLAY_SERVICE_ACCOUNT_JSON" ] || { [ -n "$RUSTORE_KEY_ID" ] && [ -n "$RUSTORE_PRIVATE_KEY" ]; }; then echo "stores=true" >> "$GITHUB_OUTPUT"; fi
       - if: steps.gate.outputs.enabled == 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - if: steps.gate.outputs.stores == 'true'
@@ -175,7 +175,7 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check pending announcements
@@ -199,7 +199,7 @@ jobs:
       group: cleanup
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Шаги независимы: отказ или срок одного не мешает другому, прогон красный, если упал любой
@@ -248,7 +248,7 @@ jobs:
       group: branches
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Integrated package drafts
@@ -284,7 +284,7 @@ jobs:
       group: cleanup-caches
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Trim the Actions cache
@@ -313,10 +313,10 @@ jobs:
       group: scan
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -363,7 +363,7 @@ jobs:
       - name: Seal the scan report
         if: always()
         run: bash ci/seal.sh sealed/vuln-scan.enc scan
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: vuln-scan
@@ -385,7 +385,7 @@ jobs:
     env:
       SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - id: branches
@@ -393,7 +393,7 @@ jobs:
           [ -n "$SOURCE_TOKEN" ] || { echo "::error::SOURCE_TOKEN is not set: the version catalogs cannot be read"; exit 1; }
           . ci/branches.env
           { echo "client=$CLIENT_BRANCH"; echo "server=$SERVER_BRANCH"; } >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Sperance/ExileForge
           ref: ${{ steps.branches.outputs.client }}
@@ -402,7 +402,7 @@ jobs:
           sparse-checkout: gradle/libs.versions.toml
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Sperance/ktor-bestgame
           ref: ${{ steps.branches.outputs.server }}
@@ -420,7 +420,7 @@ jobs:
       - name: Seal the list
         if: always()
         run: bash ci/seal.sh sealed/outdated.enc outdated
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: outdated
@@ -442,7 +442,7 @@ jobs:
       group: panel-full
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Server head
@@ -510,7 +510,7 @@ jobs:
       CLEANUP_TOKEN: ${{ secrets.CLEANUP_TOKEN }}
     steps:
       # Скрипты ci/ (ключ подписи, ветки); без сохранённых прав - иначе git ls-remote к закрытым репо идёт токеном этого репо
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Secrets and tokens
@@ -595,7 +595,7 @@ jobs:
           done
           [ -n "$SERVER_URL" ] && ok "variable SERVER_URL is set" || echo "WAIT  variable SERVER_URL is not set (channel reports stay off)"
           exit $fail
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

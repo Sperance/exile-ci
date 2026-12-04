@@ -3,12 +3,12 @@ description: Set up Node, Playwright and Chromium for panel checks
 runs:
   using: composite
   steps:
-    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
         node-version: 22
     # Playwright и Chromium - из кэша по версии; системные библиотеки ставятся на каждом прогоне (на чистом раннере их нет).
     # check.sh panel при заданном PANEL_CHECK_PLAYWRIGHT сам ничего не скачивает.
-    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: playwright
       with:
         path: |

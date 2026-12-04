@@ -1,0 +1,107 @@
+name: Release window
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 'Publish the verified snapshot to production (false only validates on the isolated copy)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  store-holds:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: balance-transfer
+      cancel-in-progress: false
+    env:
+      SERVER_URL: ${{ vars.SERVER_URL }}
+      LOG_AGE_RECIPIENT: ${{ vars.LOG_AGE_RECIPIENT }}
+      IMAGE: ghcr.io/sperance/ktor-bestgame
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Identify the live build and check full rollout
+        id: live
+        run: |
+          [[ -n $SERVER_URL ]]
+          bash ci/retry.sh read curl -fsS "$SERVER_URL/static/index.json" > "$RUNNER_TEMP/live.json"
+          jq -e '.commit | test("^[0-9a-f]{40}$")' "$RUNNER_TEMP/live.json" >/dev/null
+          jq -e '
+            .activeRules + 1 == .rules and .minRevision < .revision and
+            (.channels.DIRECT.latestVersionCode > 0) and
+            (.channels.DIRECT.latestVersionCode == .channels.PLAY.latestVersionCode) and
+            (.channels.DIRECT.latestVersionCode == .channels.RUSTORE.latestVersionCode)
+          ' "$RUNNER_TEMP/live.json" >/dev/null
+          printf 'commit=%s\n' "$(jq -r .commit "$RUNNER_TEMP/live.json")" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: ./.github/actions/mongo
+      - name: Export the live balance
+        env:
+          VPS_HOST: ${{ secrets.DEPLOY_HOST }}
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          VPS_HOST_KEY: ${{ vars.VPS_HOST_KEY }}
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/window"
+          install -m 600 /dev/null "$RUNNER_TEMP/window/key"
+          trap 'rm -f "$RUNNER_TEMP/window/key"' EXIT
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/window/key"
+          export VPS_KEY_FILE="$RUNNER_TEMP/window/key"
+          bash ci/quiet.sh export-window bash -c 'bash ci/vps-ssh.sh balance-export > "$RUNNER_TEMP/window/prod.gz"'
+      - name: Verify the change on an isolated copy of the production build
+        env:
+          COMMIT: ${{ steps.live.outputs.commit }}
+        run: |
+          export WINDOW_LOCAL_ADMIN=$(openssl rand -hex 24)
+          mkdir "$RUNNER_TEMP/window/transfer"
+          export ADMIN_PASSWORD=$WINDOW_LOCAL_ADMIN
+          bash ci/quiet.sh copy-image docker pull "$IMAGE:$COMMIT"
+          docker run -d --name release-window-copy --add-host=host.docker.internal:host-gateway \
+            -e SERVER_KIND=test -e MONGO_DB=release_window -e ADMIN_PASSWORD \
+            -e 'MONGO_URI=mongodb://host.docker.internal:27017/?directConnection=true' \
+            -p 127.0.0.1:18155:8080 -v "$RUNNER_TEMP/window/transfer:/app/transfer" "$IMAGE:$COMMIT" >/dev/null
+          if ! bash ci/retry.sh read curl -fsS --retry 30 --retry-all-errors --retry-delay 2 http://127.0.0.1:18155/system/health >/dev/null; then
+            bash ci/quiet.sh copy-start bash -c 'docker logs release-window-copy; exit 1'
+          fi
+          bash ci/quiet.sh verify-window python3 ci/release-window.py "$RUNNER_TEMP/window/transfer" \
+            "$RUNNER_TEMP/window/prod.gz" "$RUNNER_TEMP/window/prepared.gz" "$COMMIT" 18155
+          echo 'Balance preflight passed. Only the Play and RuStore holds changed from 168 to 24 hours.'
+      - name: Publish through the balance transfer
+        if: ${{ inputs.apply }}
+        env:
+          VPS_HOST: ${{ secrets.DEPLOY_HOST }}
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          VPS_HOST_KEY: ${{ vars.VPS_HOST_KEY }}
+          COMMIT: ${{ steps.live.outputs.commit }}
+        run: |
+          bash ci/retry.sh read curl -fsS "$SERVER_URL/static/index.json" |
+            jq -e --arg commit "$COMMIT" '.commit == $commit and .activeRules + 1 == .rules' >/dev/null
+          install -m 600 /dev/null "$RUNNER_TEMP/window/key"
+          trap 'rm -f "$RUNNER_TEMP/window/key"' EXIT
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/window/key"
+          export VPS_KEY_FILE="$RUNNER_TEMP/window/key"
+          bash ci/quiet.sh publish-window bash -c 'bash ci/vps-ssh.sh balance-import < "$RUNNER_TEMP/window/prepared.gz"'
+          bash ci/retry.sh read curl -fsS "$SERVER_URL/content/rules.json" |
+            jq -e '.release.playHours == 24 and .release.rustoreHours == 24' >/dev/null
+          echo 'Production serves the verified 24-hour Play and RuStore holds.'
+      - name: Encrypted log
+        if: failure()
+        uses: ./.github/actions/upload-log
+        with:
+          name: release-window-log
+      - name: Clean the isolated copy
+        if: always()
+        run: |
+          docker rm -f release-window-copy >/dev/null 2>&1 || true
+          sudo rm -rf -- "$RUNNER_TEMP/window"

@@ -55,7 +55,10 @@ case $* in
         fi
         printf 'commit\\t%s\\n' "$CLIENT" > "$TAG_FILE"
         echo 'empty reply' >&2; exit 1 ;;
-    *'release list '*) echo v1.0.0 ;;
+    *'release list '*) echo "${STAND_TAG:-v1.0.0}" ;;
+    *"release download $STAND_TAG "*) cp "$QA_STAND" "${@: -2:1}" ;;
+    *'release download qa-62 '*) cp "$QA_MANIFEST" "${@: -2:1}" ;;
+    *exile-ci/releases/tags/qa-62*) printf '%s\\n' "$QA_DIGEST" ;;
     *releases*) printf '%s\\n' qa-60 qa-61 ;;
     *'release view qa-61'*) echo 'Test build 1.0.1_test (commit aaaaaaa)' ;;
     *) exit 1 ;;
@@ -140,6 +143,28 @@ exec "$REAL_GIT" "${args[@]}"
         self.assertNotEqual(used.returncode, 0)
         self.assertIn("no longer available", used.stdout)
         self.assertEqual(self.run_script("qa-target.sh", "available", "qa-62").returncode, 0)
+
+    def test_live_confirmation_uses_recorded_tag_when_release_list_is_stale(self):
+        stand = self.directory / "stand.json"
+        manifest = self.directory / "update.json"
+        digest = "0" * 64
+        stand.write_text(json.dumps({"client": CLIENT, "server": SERVER, "image": IMAGE, "qa": "qa-62"}), encoding="utf-8")
+        manifest.write_text(json.dumps({
+            "sourceCommit": CLIENT, "serverCommit": SERVER, "apk": "ExileForge-qa.apk",
+            "versionCode": 62, "sha256": digest,
+        }), encoding="utf-8")
+        self.command("curl", f"""#!/bin/bash
+printf '%s\\n' '{json.dumps({"stand": {"commit": IMAGE}})}'
+""")
+        self.env.update(
+            STAND_TAG="stand-20261202T160000Z", QA_STAND=str(stand), QA_MANIFEST=str(manifest),
+            QA_DIGEST=f"sha256:{digest}", TEST_SERVER_URL="https://test.example",
+        )
+        confirmed = self.run_script("qa-target.sh", "confirm", CLIENT, SERVER)
+        self.assertEqual(confirmed.returncode, 0, confirmed.stderr)
+        self.assertEqual(confirmed.stdout.strip(), "qa-62")
+        self.env["QA_DIGEST"] = f"sha256:{'1' * 64}"
+        self.assertNotEqual(self.run_script("qa-target.sh", "confirm", CLIENT, SERVER).returncode, 0)
 
     def test_public_raw_tag_is_already_occupied(self):
         self.env["PUBLIC_RAW_TAG"] = "qa-62"

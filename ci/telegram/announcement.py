@@ -133,7 +133,7 @@ def release_asset(release, name):
     return next((asset for asset in release.get("assets", []) if asset.get("name") == name), None)
 
 
-def enrolled_tags():
+def enrolled_releases():
     page = 1
     while True:
         releases = release_json(f"?per_page=100&page={page}")
@@ -141,10 +141,14 @@ def enrolled_tags():
             tag = release.get("tag_name", "")
             if (not release.get("draft") and not release.get("prerelease")
                     and TAG.fullmatch(tag) and release_asset(release, INTENT_ASSET)):
-                yield tag
+                yield release
         if len(releases) < 100:
             return
         page += 1
+
+
+def enrolled_tags():
+    return (release["tag_name"] for release in enrolled_releases())
 
 
 def restore_pending(ledger, tag, asset, release_id, oid, record):
@@ -223,6 +227,50 @@ def confirmed_release(release, tag):
     return release_id, notes, name, code
 
 
+def require_deployed(ledger, tag, pin):
+    if not OID.fullmatch(pin):
+        raise Hold("invalid server pin for the release")
+    refs = (DEPLOY_PREFIX + tag, f"refs/tags/server-deployed/{pin}")
+    present = ledger.refs(*refs)
+    if not all(ref in present for ref in refs):
+        raise Hold("production deployment is not confirmed")
+
+
+def require_publication(tag, status):
+    if status not in LIVE:
+        raise Hold("the exact RuStore version is not ACTIVE or PUBLISHED")
+    if not website_has(tag):
+        raise Hold("the exact release is not available in the public update history")
+
+
+def important_ready(ledger, versions, tag, pin):
+    if not OID.fullmatch(pin):
+        raise Hold("invalid server commit for the important news")
+    if tag:
+        release = release_metadata(tag)
+        asset = release_asset(release or {}, INTENT_ASSET)
+        if not asset or net.get_json(asset["browser_download_url"]) != intent(tag, pin):
+            raise Hold("important news must use the server pinned by this release")
+    else:
+        for release in enrolled_releases():
+            tag = release["tag_name"]
+            asset = release_asset(release, INTENT_ASSET)
+            if net.get_json(asset["browser_download_url"]) == intent(tag, pin):
+                break
+        else:
+            deployed = f"refs/tags/server-deployed/{pin}"
+            if deployed not in ledger.refs(deployed):
+                raise Hold("production deployment is not confirmed")
+            return
+    release_id, _, name, code = confirmed_release(release, tag)
+    _, record = ledger.read(tag)
+    if record and (record.get("release") != release_id or record.get("server") != pin):
+        raise Hold("announcement state does not match this release")
+    require_deployed(ledger, tag, pin)
+    _, status = rustore_match(versions(), name, code, record.get("rustore"))
+    require_publication(tag, status)
+
+
 def ready(ledger, versions, tag, mode, explicit_number, chat, topic):
     oid, record = ledger.read(tag)
     state = record.get("state")
@@ -249,18 +297,15 @@ def ready(ledger, versions, tag, mode, explicit_number, chat, topic):
     if record.get("release") != release_id:
         raise Hold("GitHub release identity has changed")
     pin = record.get("server")
-    if pin and (not OID.fullmatch(pin) or not ledger.refs(DEPLOY_PREFIX + tag, f"refs/tags/server-deployed/{pin}")):
-        raise Hold("production deployment is not confirmed")
+    if pin:
+        require_deployed(ledger, tag, pin)
     version_id, status = rustore_match(versions(), name, code, record.get("rustore"))
     if not version_id:
         raise Hold("RuStore could not confirm the exact release")
     if record.get("state") == "pending" and status in IN_REVIEW and not record.get("rustore"):
         if not ledger.replace(tag, oid, dict(record, release=release_id, rustore=version_id)):
             raise Hold("announcement state changed while binding the RuStore version")
-    if status not in LIVE:
-        raise Hold("the exact RuStore version is not ACTIVE or PUBLISHED")
-    if not website_has(tag):
-        raise Hold("the exact release is not available in the public update history")
+    require_publication(tag, status)
     return oid, dict(record, rustore=version_id), notes, saved_number
 
 
@@ -334,6 +379,10 @@ def main(command, *args):
         print(json.dumps(intent(*args)))
         return
     ledger = Ledger()
+    if command == "important":
+        tag, pin = args
+        important_ready(ledger, versions_on_demand(), tag_name(tag) if tag else "", pin)
+        return
     if command == "queued":
         return 0 if any(ledger.read(tag)[1].get("state") != "sent" for tag in enrolled_tags()) else 3
     mode, requested_tag = os.environ.get("ANNOUNCEMENT_MODE", ""), os.environ.get("TAG", "")
@@ -371,6 +420,8 @@ def main(command, *args):
             if command == "select":
                 with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
                     print(f"tag={tag}", file=output)
+                    if mode == "auto":
+                        print(f"server={candidate[1]['server']}", file=output)
             else:
                 deliver(ledger, post.Bot(token), candidate, mode, tag, chat, topic, banner, report)
             return

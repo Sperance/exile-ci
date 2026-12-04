@@ -5,7 +5,7 @@
 
 1. Голый `gh workflow run` вне ci/dispatch-wait.sh (в блоках run workflow и composite-действий, в ci/**/*.sh и *.py; комментарии не в счёт) - красное.
 2. Каждый workflow, что запускается через `dispatch-wait.sh <файл>.yml`, объявляет вход `caller` в workflow_dispatch и держит `inputs.caller` в run-name:
-   по этой метке в display_title helper находит свой прогон; без неё он не найдёт его и упадёт через 10 минут.
+   метка нужна для поиска прогона, когда GitHub CLI не возвращает его ID при запуске.
 Красное - строкой ::error:: и код 1 (job guards в check-wip.yml, шаг «CI scripts guards» client.yml и server.yml; precheck).
 """
 import glob

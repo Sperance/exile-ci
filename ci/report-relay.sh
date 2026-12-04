@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ci=$(dirname "$0")
+prod=${1%/}
+test_url=${2%/}
+checkout=${3:-}
+actor=000000000000000000000000
+origin='^https://[[:alnum:].-]+(:[0-9]+)?$'
+if [[ ! $prod =~ $origin || ! $test_url =~ $origin || ${prod,,} == "${test_url,,}" ]]; then
+    echo "::error::Two different HTTPS report stand origins are required"
+    exit 1
+fi
+if [[ -z ${REPORTS_RELAY_TOKEN:-} || $REPORTS_RELAY_TOKEN == - ]]; then
+    echo "::error::Report relay key is missing"
+    exit 1
+fi
+
+reply=$(mktemp)
+trap 'rm -f "$reply"' EXIT
+request() {
+    bash "$ci/retry.sh" read curl -sS --max-time 35 -o "$reply" -w '%{http_code}' \
+        -H "Authorization: Bearer $REPORTS_RELAY_TOKEN" -H 'Content-Type: application/json' \
+        --data "$2" "$1/api/v1/reports-relay"
+}
+
+legacy_prod() {
+    local manifest sha wire moderation status
+    [[ -n $checkout ]] || return 1
+    manifest=$(bash "$ci/retry.sh" read curl -fsS --max-time 15 "$prod/static/index.json") || return 1
+    sha=$(jq -er '.commit | select(type == "string" and test("^[0-9a-f]{40}$"))' <<<"$manifest") || return 1
+    wire=src/main/kotlin/ru/descend/exileforge/features/data/bugReport/RelayWire.kt
+    moderation=src/main/kotlin/ru/descend/exileforge/features/logic/feedback/ReportModeration.kt
+    local files
+    files=$(git -C "$checkout" ls-tree -r --name-only "$sha" -- "$wire" "$moderation") || return 1
+    [[ $files == "$wire" ]] || return 1
+    status=$(request "$prod" '{"op":"CHANGED","label":"test","since":"2999-01-01T00:00:00Z"}') || return 1
+    [[ $status == 200 ]] && jq -e '.success == true and .error == null and (.data | type == "object") and (.data.refusal // "") == ""' "$reply" >/dev/null
+}
+
+probe_local() {
+    local stand=$1 url=$2 role payload status
+    for role in MODERATOR ADMIN USER; do
+        payload=$(jq -nc --arg actor "$actor" --arg role "$role" \
+            '{op:"MODERATE",moderation:{actor:$actor,role:$role,query:{author:$actor,limit:0,counts:true}}}')
+        status=$(request "$url" "$payload") || status=unavailable
+        if [[ $status == 200 && $role == USER ]] && jq -e '
+            .success == true and .error == null and .data.refusal == "AUTH_003" and .data.queue == null
+        ' "$reply" >/dev/null 2>&1; then
+            continue
+        fi
+        if [[ $status == 200 && $role != USER ]] && jq -e '
+            .success == true and .error == null and (.data.refusal // "") == "" and
+            (.data.queue.counts | type == "object") and (.data.queue.page.items // []) == []
+        ' "$reply" >/dev/null 2>&1; then
+            continue
+        fi
+        if [[ $stand == prod && $role == MODERATOR && $status == 400 ]] &&
+            jq -e '.success == false and .error.errorCode == "SP_100"' "$reply" >/dev/null 2>&1 && legacy_prod; then
+            production_is_legacy=true
+            message='Only local test moderation was checked. Shared moderation awaits a production server release.'
+            echo "::warning::$message"
+            echo "- $message" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            return 0
+        fi
+        echo "::error::Report moderation on $stand failed for $role (HTTP $status)"
+        return 1
+    done
+    echo "Local moderation on $stand verified for moderators and administrators. Player access rejected."
+}
+
+probe_shared() {
+    local stand=$1 url=$2 role payload status
+    for role in MODERATOR ADMIN USER; do
+        payload=$(jq -nc --arg actor "$actor" --arg role "$role" \
+            '{op:"MODERATE",moderation:{actor:$actor,role:$role,checkQueue:true}}')
+        status=$(request "$url" "$payload") || status=unavailable
+        if [[ $status == 200 ]] && jq -e --arg role "$role" '
+            .success == true and .error == null and .data.queue == null and
+            (if $role == "USER" then .data.refusal == "AUTH_003" and .data.flag != true
+             else (.data.refusal // "") == "" and .data.flag == true end)
+        ' "$reply" >/dev/null 2>&1; then
+            continue
+        fi
+        echo "::error::Shared report queue from $stand failed for $role (HTTP $status)"
+        return 1
+    done
+    echo "Shared report queue from $stand verified for moderators and administrators. Player access rejected."
+}
+
+failed=0
+production_is_legacy=false
+probe_local test "$test_url" || failed=1
+probe_local prod "$prod" || failed=1
+if [[ $production_is_legacy == false ]]; then
+    probe_shared test "$test_url" || failed=1
+    probe_shared prod "$prod" || failed=1
+fi
+exit "$failed"

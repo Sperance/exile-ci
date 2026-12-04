@@ -49,16 +49,10 @@ on:
         type: boolean
         default: false
       client_sha:
-        description: 'Exact client SHA (required with named refs; empty uses shared wip)'
+        description: 'Exact client SHA (empty uses the current shared wip head)'
         required: false
       server_sha:
-        description: 'Exact server SHA (required with named refs; empty uses shared wip)'
-        required: false
-      client_ref:
-        description: 'Approved client branch wip-<id>; leave both refs empty for shared wip'
-        required: false
-      server_ref:
-        description: 'Approved server branch wip-<id>; leave both refs empty for shared wip'
+        description: 'Exact server SHA (empty uses the current shared wip head)'
         required: false
 
 permissions:
@@ -84,20 +78,18 @@ jobs:
       client_ref: ${{ steps.heads.outputs.client_ref }}
       server_ref: ${{ steps.heads.outputs.server_ref }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Approved refs and client gitlink
         id: heads
         env:
           TOKEN: ${{ secrets.SOURCE_TOKEN }}
-          CLIENT_REF: ${{ inputs.client_ref }}
-          SERVER_REF: ${{ inputs.server_ref }}
           CLIENT: ${{ inputs.client_sha }}
           SERVER: ${{ inputs.server_sha }}
         run: |
           [[ $GITHUB_REF == refs/heads/main ]] || { echo "::error::Check wip must run from the main branch"; exit 1; }
-          bash ci/candidate.sh resolve "$CLIENT_REF" "$SERVER_REF" "$CLIENT" "$SERVER" cli
+          bash ci/candidate.sh resolve "" "" "$CLIENT" "$SERVER" cli
 
   server:
     needs: [ resolve, guards ]
@@ -148,10 +140,10 @@ jobs:
       IMAGE: ghcr.io/sperance/ktor-bestgame
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -211,7 +203,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Both repositories with the working branches
@@ -341,7 +333,7 @@ jobs:
       TEST_RESULT: ${{ needs.test.result }}
       PAIR_RESULT: ${{ needs.record.result }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Report and verify QA deployment
@@ -374,7 +366,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Время каждого job и прогона; прогон дольше 1,4 медианы последних 10 успешных - предупреждение (не падение, шаг ничего не роняет)

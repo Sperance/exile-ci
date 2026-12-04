@@ -1,4 +1,4 @@
-# Самопроверка самого exile-ci: ci/precheck.sh на каждом пуше в main (после финального fast-forward пуша из wip) и по кнопке. Разбор YAML и
+# Самопроверка самого exile-ci: ci/precheck.sh при изменениях CI в main и по кнопке. Разбор YAML и
 # `bash -n` блоков run всех workflow, shellcheck и bash -n скриптов ci/, py_compile ci/*.py, сторожа сети, паритета и тестового стенда.
 # Без секретов и без доступа к коду игры; 20-30 с. Те же шаги перед пушем в wip: `bash ci/precheck.sh`.
 name: Selfcheck
@@ -6,6 +6,10 @@ name: Selfcheck
 on:
   push:
     branches: [ main ]
+    paths:
+      - '.github/**'
+      - '.claude/**'
+      - 'ci/**'
   workflow_dispatch:
 
 permissions:
@@ -20,7 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Python yaml module
