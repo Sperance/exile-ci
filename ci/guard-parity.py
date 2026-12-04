@@ -6,7 +6,8 @@
 Карта - строки `ключ => цель`:
   ключ    `<workflow>/<job>` или `<workflow>/<job>/<имя шага>` (шаг без имени: `uses:<действие>`; шаг с run обязан иметь имя);
           workflow - server, client, check-wip; `*` в ключе - любая последовательность знаков.
-  цель    `precheck:<client|server>:<шаг>[,<шаг>...]` - этот шаг CI проверяет и scripts/precheck.sh (шаги: `echo "== имя"`, `gradle_step имя`, `run_step имя`)
+  цель    `precheck:<client|server>:<шаг>[,<шаг>...]` - этот шаг CI проверяет и scripts/precheck.sh (шаги: `echo "== имя"`, `gradle_step имя`, `run_step имя`,
+          у серверного precheck - `fail "шаг имя: ...`)
           или `ci-only: <причина>` - локально не повторить (эмулятор, образ, сборки R8, браузер, секреты, деплой), причина от 10 знаков.
 Красное: шаг или job без строки (новый шаг без решения); строка без шага (устарела); подстановка `*` у цели precheck; шаг precheck из карты не найден в
 переданном файле precheck.sh (файлы клиента и сервера job guards check-wip достаёт из обоих репозиториев; в других job'ах проверка пропускается).
@@ -21,6 +22,8 @@ import yaml
 
 WORKFLOWS = ("server", "client", "check-wip")
 STEP_IN_PRECHECK = re.compile(r'(?:gradle_step|run_step|echo "==) ([\w-]+)')
+# Серверный precheck зовёт проверки напрямую и называет шаг в сообщении об ошибке: `fail "шаг regex-braces: ..."`.
+STEP_IN_PRECHECK_FAIL = re.compile(r'fail "шаг ([\w-]+)')
 
 
 def keys_of(root):
@@ -63,7 +66,9 @@ def load_map(root):
 
 
 def precheck_steps(path):
-    return set(STEP_IN_PRECHECK.findall(open(path, encoding="utf-8").read()))
+    """Шаги precheck: `run_step имя`, `gradle_step имя`, `echo "== имя"` и (серверный precheck) `fail "шаг имя: ...`."""
+    text = open(path, encoding="utf-8").read()
+    return set(STEP_IN_PRECHECK.findall(text)) | set(STEP_IN_PRECHECK_FAIL.findall(text))
 
 
 def main():

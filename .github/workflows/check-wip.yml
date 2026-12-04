@@ -27,6 +27,9 @@
 #      ci/guard-cache-writers.py - job, которая зовёт gradlew, берёт кэш Gradle только на чтение: после вытеснения записи зависимостей она холодная навсегда,
 #      а портал Gradle отдаёт 404 на маркеры плагинов (ktor, ktlint) - сборка падает «Plugin ... was not found in any of the following sources»;
 #      ci/docs-only.py parity - список «только документы» exile-ci разошёлся с scripts/docs-only.sh сервера (хук pre-push и precheck);
+#      Там же проверки локальных precheck обоих приватных репозиториев, которых не было в CI (шаги «Local checks of the client precheck» и «Local checks of the server precheck»):
+#      структура и порядок разделов заметок, заметка игроку на каждое игровое изменение, метка очереди у нового номера отчёта, регулярки с одиночной фигурной скобкой,
+#      метка времени Long.MIN_VALUE, предлог «со» перед «пр», запрещённые слова в русских текстах, воспроизводимость дерева навыков сервера;
 #   3a. test-dry-run: сухой прогон вычисления версий теста на свежих данных GitHub (ci/test-server-version.sh - тот же код, что у deploy-test сервера, и ci/qa-version.sh - как у тестовой
 #      сборки клиента) без выкладки и записи; красное тут - красное и у настоящего deploy-test, поэтому оно роняет и статус check-wip;
 #   3b. test: всё зелёное - client.yml в режиме test-wip выкатывает тест из этого прогона: файлы предрелиза qa-<n> из APK этого прогона, server.yml
@@ -286,6 +289,35 @@ jobs:
           else
             echo "::notice::this client commit predates the shared UI token check"
           fi
+      # Проверки локальных precheck, которых не было в CI: python-скрипты из scripts/ обоих приватных репозиториев.
+      # Те же команды и те же аргументы, что в scripts/precheck.sh клиента и сервера, на головах wip обоих репозиториев.
+      - name: Local checks of the client precheck
+        env:
+          CLIENT: ${{ needs.resolve.outputs.client }}
+          SERVER: ${{ needs.resolve.outputs.server }}
+        run: |
+          . ci/branches.env
+          git -C cli checkout --quiet --detach "$CLIENT"
+          [ -e cli/backend/.git ] || git -C srv worktree add --quiet --detach "$PWD/cli/backend" "$SERVER"
+          cd cli
+          python3 -I scripts/check-release-notes.py RELEASE_NOTES.md
+          python3 -I scripts/check-game-notes.py
+          python3 -I scripts/check-report-queue.py "origin/$CLIENT_BRANCH..HEAD"
+          python3 -I backend/scripts/check-regex-braces.py core/src/main core/src/load app/src/main platform/src/main ui-kit/src/main feature/*/src/main
+          python3 -I backend/scripts/check-time-sentinel.py core/src/main app/src/main platform/src/main ui-kit/src/main feature/*/src/main
+          python3 -I backend/scripts/check-preposition.py rules-md RULES.md app/src/main/res/values core/src/main ui-kit/src/main feature/*/src/main
+          python3 -I backend/scripts/check-forbidden-words.py core/src/main/resources/i18n/ui_ru.json
+      - name: Local checks of the server precheck
+        env:
+          SERVER: ${{ needs.resolve.outputs.server }}
+        run: |
+          [ -e cli/backend/.git ] || git -C srv worktree add --quiet --detach "$PWD/cli/backend" "$SERVER"
+          cd cli/backend
+          python3 -I scripts/check-regex-braces.py rules/src/main rules/src/jvmMain rules/src/wasmJsMain
+          python3 scripts/gen_tree.py --check
+          python3 -I scripts/check-time-sentinel.py src/main rules/src/main rules/src/jvmMain
+          python3 -I scripts/check-preposition.py src/main/resources/locale/ru.json rules-md RULES.md
+          python3 -I scripts/check-forbidden-words.py src/main/resources/locale/ru.json src/main/resources/admin/js/i18n --text rules/src
       - name: Encrypted log
         if: failure()
         uses: ./.github/actions/upload-log
