@@ -11,6 +11,8 @@
   baseline  последний выкаченный коммит сервера среди предков --head (теги server-deployed/<sha>).
 Трейлеры работы в коммитах wip относительно рабочей ветки (любого из двух репозиториев): `Notes-Edit: <причина>` разрешает правку или
 удаление накопленных строк, `Wipe-Silent: <причина>` - вайп без текста «Важного», `Bump: minor` - совет поднять minor.
+Намерение поста «Важного» (--attempted-important, refs telegram-attempted/important-*) - доставка неопределённа: текст не постится
+заново, к вышедшему тексту дописывать нельзя.
 """
 import argparse
 import hashlib
@@ -213,17 +215,22 @@ def check_notes(args, trailers):
     return red
 
 
-def check_important(args, trailers, posted):
+def check_important(args, trailers, posted, attempted):
     work_data = show(args.srv, args.srv_work, IMPORTANT_PATH) or b""
     wip_data = show(args.srv, args.srv_wip, IMPORTANT_PATH) or b""
     red = False
     work_lines = important_lines(work_data.decode("utf-8"))
     wip_lines = important_lines(wip_data.decode("utf-8"))
     if work_data != wip_data:
-        if work_data.strip() and important_tag(work_data) in posted:
-            if work_lines <= wip_lines:
-                say("important: the text of the working branch is already posted (tag exists), and wip appends to it: start IMPORTANT.md anew")
-                red = True
+        tag = important_tag(work_data) if work_data.strip() else ""
+        appended = work_lines <= wip_lines
+        if tag and tag in posted and appended:
+            say("important: the text of the working branch is already posted (tag exists), and wip appends to it: start IMPORTANT.md anew")
+            red = True
+        elif tag and tag in attempted and appended:
+            say("important: the post of the text of the working branch was attempted and the tag is missing: the delivery is uncertain, "
+                "the text is not posted again; check the topic by hand and start IMPORTANT.md anew")
+            red = True
         else:
             lost = work_lines - wip_lines
             if lost and not trailers["Notes-Edit"]:
@@ -242,7 +249,7 @@ def check_important(args, trailers, posted):
     return red
 
 
-def check_wipe(args, trailers, posted, deployed):
+def check_wipe(args, trailers, posted, attempted, deployed):
     baseline = deployed_baseline(args.srv, args.srv_work, deployed)
     wip = schemas(args.srv, args.srv_wip)
     since_deploy = raised(schemas(args.srv, baseline or args.srv_work), wip)
@@ -251,7 +258,7 @@ def check_wipe(args, trailers, posted, deployed):
     in_work = raised(schemas(args.srv, args.srv_work), wip)
     wip_data = show(args.srv, args.srv_wip, IMPORTANT_PATH) or b""
     work_lines = important_lines(text_at(args.srv, args.srv_work, IMPORTANT_PATH))
-    has_text = bool(wip_data.strip()) and important_tag(wip_data) not in posted
+    has_text = bool(wip_data.strip()) and important_tag(wip_data) not in posted and important_tag(wip_data) not in attempted
     new_text = bool(important_lines(wip_data.decode("utf-8")) - work_lines)
     if has_text and (new_text or not in_work) or trailers["Wipe-Silent"]:
         say(f"wipe: game collections raised since the last deployed server: {', '.join(sorted(since_deploy))}; covered")
@@ -269,8 +276,10 @@ def wip_trailers(args):
 def command_check(args):
     trailers = wip_trailers(args)
     posted = listed(args.posted_important)
+    attempted = listed(args.attempted_important)
     deployed = listed(args.deployed)
-    results = [check_notes(args, trailers), check_important(args, trailers, posted), check_wipe(args, trailers, posted, deployed)]
+    results = [check_notes(args, trailers), check_important(args, trailers, posted, attempted),
+               check_wipe(args, trailers, posted, attempted, deployed)]
     say("release guards: " + ("RED" if any(results) else "green"))
     return 1 if any(results) else 0
 
@@ -314,6 +323,7 @@ def command_preview(args):
     important = text_at(args.srv, args.srv_head, IMPORTANT_PATH)
     data = important.encode("utf-8")
     posted = important_tag(data) in listed(args.posted_important)
+    attempted = important_tag(data) in listed(args.attempted_important)
     body = notes.next_section(text_at(args.cli, args.head, NOTES_PATH))
     parsed = notes.parse(body or "")
     unposted = [i for i in parsed.all_items() if notes.is_server(i) and "server-note-" + hashlib.sha256(notes.normalize(i).encode()).hexdigest()[:12] not in listed(args.posted_server)]
@@ -325,7 +335,7 @@ def command_preview(args):
            f"- Вайпы игровых коллекций с прошлого выката сервера: {', '.join(f'{n} {a}→{b}' for n, (a, b) in sorted(raised_now.items())) or 'нет'}"
            f"{'' if baseline else ' (выкат сервера не отмечен: считано от рабочей ветки)'}",
            f"- Пунктов «[сервер]», что ещё не выходили отдельным постом: {len(unposted)}", ""]
-    summary = out + [f"- «Важное»: {'нет текста' if not important.strip() else ('уже опубликовано' if posted else 'новый текст, ' + str(len(important_lines(important))) + ' строк')}",
+    summary = out + [f"- «Важное»: {'нет текста' if not important.strip() else ('уже опубликовано' if posted else ('доставка неопределённа, повторного поста не будет' if attempted else 'новый текст, ' + str(len(important_lines(important))) + ' строк'))}",
                      f"- Заметки: {', '.join(f'{title} {len(parsed.items(title))}' for title in notes.SECTIONS if parsed.items(title)) or 'нет'}",
                      "", "Полный текст заметок и «Важного» - в зашифрованном артефакте `preview` (age)."]
     with open(args.summary, "w", encoding="utf-8") as file:
@@ -334,7 +344,9 @@ def command_preview(args):
     if not important.strip():
         out += ["Текста нет.", ""]
     else:
-        out += [("Уже опубликовано (тег есть), новый пост не выйдет." if posted else f"Выйдет при выкате сервера, заголовок «Важное в обновлении {versions[advice]} · дата»."), "", "```", important.strip(), "```", ""]
+        out += [("Уже опубликовано (тег есть), новый пост не выйдет." if posted else
+                 ("Пост был, но подтверждения нет: повторного поста не будет, тему проверяют вручную." if attempted else
+                  f"Выйдет при выкате сервера, заголовок «Важное в обновлении {versions[advice]} · дата».")), "", "```", important.strip(), "```", ""]
     out += ["### Заметки", ""]
     if body is None:
         out += ["Раздела «Следующая версия» нет: выпуск не начнётся.", ""]
@@ -391,8 +403,8 @@ def parser():
             p.add_argument(f"--{option}", default="")
         p.set_defaults(handler=handler)
 
-    add("check", command_check, "cli", "srv", "cli-wip", "cli-work", "srv-wip", "srv-work", "posted-important", "deployed")
-    add("preview", command_preview, "cli", "srv", "base", "head", "srv-head", "last", "repo", "out", "summary", "posted-important", "posted-server", "deployed")
+    add("check", command_check, "cli", "srv", "cli-wip", "cli-work", "srv-wip", "srv-work", "posted-important", "attempted-important", "deployed")
+    add("preview", command_preview, "cli", "srv", "base", "head", "srv-head", "last", "repo", "out", "summary", "posted-important", "attempted-important", "posted-server", "deployed")
     add("issues", command_issues, "cli", "srv", "base", "head", "repo")
     add("server-issues", command_server_issues, "srv", "base", "head", "repo")
     for name in ("issues", "server-issues"):

@@ -33,6 +33,10 @@ if ((code == 2)); then
     echo "::error::cannot seal: the age public key is malformed"
     exit 1
 fi
+if ((code == 3)); then
+    echo "::error::cannot seal: the age encryptor itself failed"
+    exit 1
+fi
 if ((code != 0)); then
     echo "::error::cannot seal: LOG_AGE_RECIPIENT$([[ $kind == transit ]] && echo ' and SEAL_AGE_RECIPIENT') is not set"
     exit 1

@@ -9,11 +9,13 @@ cron-строке в условии запуска. Планировщик GitHu
 Поэтому условие задачи магазинов - любое событие расписания, без сверки cron-строки.
 
 Сторож смотрит все задачи расписания workflow'а, а не одну:
-- задача должна быть достижима: условие пускает её по расписанию, вручную или по пушу;
+- задача должна быть достижима: условие пускает её по расписанию, вручную или по пушу; задача без условия идёт на любом
+  событии, её достижимость не проверяется;
 - задача магазинов идёт на любом тике расписания (cron-строки в её условии нет);
 - остальные задачи могут называть в условии только недельные cron-строки (день недели задан): ежедневная и
   часовая работа повторяема и идёт на любом тике, а недельная ждёт своего дня - за её пропуск платит неделя;
-- каждая cron-строка расписания должна запускать хоть одну задачу.
+- каждая cron-строка расписания должна запускать хоть одну задачу: задача без привязки идёт на любом тике, задача с
+  привязкой - на своём.
 
 Красное: условие задачи фильтрует по ежедневной или часовой cron-строке, задача недостижима, либо в расписании
 workflow'а есть cron, которому не отвечает ни одна задача.
@@ -40,6 +42,12 @@ def weekly(cron):
     return len(fields) == 5 and fields[4] != "*"
 
 
+def starts_cron(cron, condition):
+    """Запускает ли условие задачи этот тик: без привязки - на любом, с привязкой - на своей cron-строке."""
+    ties = SCHEDULE_TIE.findall(condition)
+    return not ties or cron in ties
+
+
 def main():
     root = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else ".")
     path = os.path.join(root, WORKFLOW)
@@ -54,8 +62,8 @@ def main():
     known = {str((job.get("if") or "")) for job in jobs.values()}
     for name, body in jobs.items():
         condition = str((body or {}).get("if") or "")
-        if not any(trigger in condition for trigger in TRIGGERS):
-            problems.append(f"the `{name}` job is not started by any trigger: {condition or 'no condition'}")
+        if condition and not any(trigger in condition for trigger in TRIGGERS):
+            problems.append(f"the `{name}` job is not started by any trigger: {condition}")
         if "github.event_name == 'schedule'" not in condition:
             continue
         ties = SCHEDULE_TIE.findall(condition)
@@ -67,14 +75,13 @@ def main():
                 if not weekly(cron):
                     problems.append(f"the `{name}` job depends on the tick `{cron}`: a daily or hourly task runs on every tick, "
                                     "only a weekly one may wait for its day")
-    any_schedule = [condition for condition in known if "github.event_name == 'schedule'" in condition and "github.event.schedule" not in condition]
+    scheduled = [condition for condition in known if "github.event_name == 'schedule'" in condition]
     for entry in schedule:
         cron = entry.get("cron") if isinstance(entry, dict) else entry
         if not cron:
             continue
-        if any(cron in condition for condition in known) or any_schedule:
-            continue
-        problems.append(f"the cron `{cron}` starts no task of this workflow")
+        if not any(starts_cron(cron, condition) for condition in scheduled):
+            problems.append(f"the cron `{cron}` starts no task of this workflow")
     for problem in problems:
         print(f"::error::{problem}")
     if problems:

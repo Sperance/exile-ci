@@ -11,6 +11,10 @@ if ((code == 2)); then
     echo "::error::LOG_AGE_RECIPIENT is not an age public key: the server output is dropped"
     exit 1
 fi
+if ((code == 3)); then
+    echo "::error::the age encryptor itself failed: the server output is dropped"
+    exit 1
+fi
 if ((code != 0)); then
     echo "::error::LOG_AGE_RECIPIENT is not set: the server output is dropped"
     exit 1

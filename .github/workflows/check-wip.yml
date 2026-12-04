@@ -266,11 +266,13 @@ jobs:
           . ci/branches.env
           tags() { bash ci/retry.sh read gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$1" --paginate --jq '.[].ref' > "$RUNNER_TEMP/$2"; }
           tags important- tags-important.txt
+          tags telegram-attempted/important- tags-attempted-important.txt
           tags server-deployed/ tags-deployed.txt
           code=0
           bash ci/quiet.sh release-guards python3 -I ci/release_state.py check --cli cli --srv srv \
             --cli-wip "$CLIENT" --cli-work "origin/$CLIENT_BRANCH" --srv-wip "$SERVER" --srv-work "origin/$SERVER_BRANCH" \
-            --posted-important "$RUNNER_TEMP/tags-important.txt" --deployed "$RUNNER_TEMP/tags-deployed.txt" || code=$?
+            --posted-important "$RUNNER_TEMP/tags-important.txt" --attempted-important "$RUNNER_TEMP/tags-attempted-important.txt" \
+            --deployed "$RUNNER_TEMP/tags-deployed.txt" || code=$?
           cat "$PUBLIC_NOTES" 2>/dev/null || true
           exit $code
       - name: Shared UI token parity

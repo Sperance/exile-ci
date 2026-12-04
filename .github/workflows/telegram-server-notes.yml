@@ -6,6 +6,8 @@
 # Один пункт - один пост: до поста в этом репозитории записывается намерение отправить (ref telegram-attempted/<тег>), после поста
 # ставится тег server-note-<12 знаков sha256 пункта; есть тег - пункт уже вышел. Намерение без тега - доставка неопределённа: пункт
 # повторно не постится, тему проверяют вручную. Отказ Telegram - предупреждение, намерение снимается, повтор - Release → server-notes.
+# Список намерений пишется по одному: если запись не удалась, уже записанные снимаются, иначе эти пункты остались бы закрытыми навсегда.
+# Такие пункты не опубликованы и не заблокированы - они названы в сводке прогона.
 # Секреты: TELEGRAM_BOT_TOKEN, SOURCE_TOKEN (чтение RELEASE_NOTES.md приватного клиента).
 name: Telegram server notes
 run-name: Telegram server notes ${{ inputs.caller }}
@@ -59,10 +61,32 @@ jobs:
             echo "::warning::the server notes cannot be composed, nothing is posted: repeat: Release → server-notes"
             exit 0
           fi
+          # Намерения пишутся по одному, и записанные снимаются, если список не дописан: иначе half-written намерение
+          # навсегда закрыло бы эти пункты - их никто больше не опубликует.
+          written=""
+          code=0
           while read -r tag; do
             [ -n "$tag" ] || continue
-            bash ci/retry.sh idem gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/telegram-attempted/$tag" -f sha="$GITHUB_SHA" >/dev/null
+            if bash ci/retry.sh idem gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/telegram-attempted/$tag" -f sha="$GITHUB_SHA" >/dev/null; then
+              written="$written $tag"
+            else
+              code=1
+              break
+            fi
           done < planned.txt
+          if [ "$code" != 0 ]; then
+            for tag in $written; do
+              bash ci/retry.sh idem gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/telegram-attempted/$tag" >/dev/null || true
+            done
+            planned_list=""
+            while read -r tag; do
+              [ -n "$tag" ] || continue
+              planned_list="$planned_list${planned_list:+, }$tag"
+            done < planned.txt
+            echo "::warning::the intent of the server notes could not be recorded: the notes are not posted and not blocked, repeat: Release → server-notes"
+            printf -- '- Server notes: %s note(s) are not posted and not blocked (the intent of the post could not be recorded): %s.\n' "$(grep -c . planned.txt)" "$planned_list" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           code=0
           python3 ci/telegram/server_notes.py post RELEASE_NOTES.md posted.txt attempted.txt new-tags.txt || code=$?
           if [ "$code" = 0 ]; then

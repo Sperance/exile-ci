@@ -174,15 +174,34 @@ jobs:
         code, output = self.run_guard({"caller.yml": with_own_secret, "telegram.yml": CALLED})
         self.assertEqual(code, 0, output)
 
-    def test_a_line_with_an_inline_token_is_not_skipped_anymore(self):
+    def test_a_line_with_an_inline_foreign_token_is_a_substituted_token(self):
         # Строка собирается из двух частей: сторож запуска workflow не пускает голый запуск в исходниках этого репозитория.
         start = "gh workflow " + "run"
         code, output = self.run_guard({
             "caller.yml": caller("      contents: write", step=f"GH_TOKEN=other {start} telegram.yml"),
             "telegram.yml": CALLED,
         })
+        self.assertEqual(code, 0, output)
+
+    def test_an_inline_token_of_the_caller_still_needs_the_rights(self):
+        start = "gh workflow " + "run"
+        code, output = self.run_guard({
+            "caller.yml": caller("      contents: write", step=f"GH_TOKEN=${{{{ github.token }}}} {start} telegram.yml"),
+            "telegram.yml": CALLED,
+        })
         self.assertEqual(code, 1, output)
         self.assertIn("actions: write", output)
+
+    def test_the_spelling_of_the_token_of_the_caller_does_not_matter(self):
+        step = "bash ci/dispatch-wait.sh telegram.yml main"
+        for spelling in ("${{ github.token }}", "${{github.token}}", "${{ github.token  }}"):
+            with self.subTest(spelling=spelling):
+                with_own_token = caller("      contents: write", step=step, env=f"""        env:
+          GH_TOKEN: {spelling}
+""")
+                code, output = self.run_guard({"caller.yml": with_own_token, "telegram.yml": CALLED})
+                self.assertEqual(code, 1, output)
+                self.assertIn("actions: write", output)
 
 
 if __name__ == "__main__":

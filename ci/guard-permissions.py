@@ -16,7 +16,8 @@
 
 Композитные действия (.github/actions/*/action.yml) - такой же запуск внутри задачи, что это действие использует: права
 запуска нужны этой задаче, и сторож их проверяет. Токен шага берётся из env (шага, задачи, workflow): GH_TOKEN без подмены -
-токен вызывающего, своя подмена - права вызывающего не нужны.
+токен вызывающего, своя подмена - права вызывающего не нужны. Подстановка токена прямо в строке запуска
+(`GH_TOKEN=<чужой> gh workflow run ...`) - та же подмена: права вызывающего не нужны.
 
 Красное - строкой ::error:: и код 1 (job guards в check-wip.yml, шаг «CI scripts guards» client.yml и server.yml; precheck).
 """
@@ -31,6 +32,8 @@ ROOT = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.pat
 DISPATCH = re.compile(r"(?:gh\s+workflow\s+run|dispatch-wait\.sh)\s+([\w.-]+\.yml)\b")
 REUSABLE = re.compile(r"^\./\.github/workflows/([\w.-]+\.yml)$")
 COMPOSITE = re.compile(r"^\./\.github/actions/([\w.-]+)$")
+# Токен в строке запуска: `GH_TOKEN=<значение> gh workflow run ...`.
+INLINE_TOKEN = re.compile(r"(?:^|\s)(?:GH_TOKEN|GITHUB_TOKEN)\s*=\s*(\"[^\"]*\"|'[^']*'|\$\{\{[^}]*\}\}|\S+)")
 WRITE_ALL = {
     "actions",
     "attestations",
@@ -76,6 +79,12 @@ def declared(job, workflow_permissions):
     return scopes(own) or set()
 
 
+def caller_token(value):
+    """Токен вызывающего - `${{ github.token }}` в любом написании: пробелы и кавычки не важны.
+    Любое другое значение - чужой токен."""
+    return re.sub(r"\s+", "", str(value).strip().strip("\"'")) == "${{github.token}}"
+
+
 def own_token(step, env):
     """Зовёт ли шаг workflow токеном вызывающего: GH_TOKEN (или GITHUB_TOKEN) не подменён - токен вызывающего,
     и вызывающему нужны права на запуск. Подмена своим токеном - права вызывающего не нужны."""
@@ -83,8 +92,14 @@ def own_token(step, env):
     merged.update(step.get("env") or {})
     for name in ("GH_TOKEN", "GITHUB_TOKEN"):
         if name in merged:
-            return str(merged[name]).strip() == "${{ github.token }}"
+            return caller_token(merged[name])
     return True
+
+
+def substituted(line):
+    """Подставлен ли в строке чужой токен: `GH_TOKEN=<чужой> gh workflow run ...` - права вызывающего не нужны."""
+    match = INLINE_TOKEN.search(line)
+    return bool(match) and not caller_token(match.group(1))
 
 
 def dispatched_steps(steps, env):
@@ -99,6 +114,8 @@ def dispatched_steps(steps, env):
             continue
         for line in run.splitlines():
             if re.match(r"\s*#", line):
+                continue
+            if substituted(line):
                 continue
             found.update(DISPATCH.findall(line))
     return found

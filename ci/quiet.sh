@@ -24,6 +24,8 @@ if ((code != 0)); then
         echo "::error::$name failed (exit $code): full log in the encrypted artifact"
     elif ((encrypted == 2)); then
         echo "::error::$name failed (exit $code): the age public key is malformed, the log is dropped"
+    elif ((encrypted == 3)); then
+        echo "::error::$name failed (exit $code): the age encryptor itself failed, the log is dropped"
     else
         echo "::error::$name failed (exit $code): LOG_AGE_RECIPIENT is not set, the log is dropped"
     fi
