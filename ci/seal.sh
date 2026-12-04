@@ -27,6 +27,14 @@ found=()
 for path in "$@"; do [[ -e $path ]] && found+=("$path"); done
 ((${#found[@]})) || { echo "nothing to seal into $out"; exit 0; }
 mkdir -p "$(dirname "$out")"
-tar -cf - "${found[@]}" | encrypt "$kind" - "$out" \
-    || { echo "::error::cannot seal: LOG_AGE_RECIPIENT$([[ $kind == transit ]] && echo ' and SEAL_AGE_RECIPIENT') is not set"; exit 1; }
+code=0
+tar -cf - "${found[@]}" | encrypt "$kind" - "$out" || code=$?
+if ((code == 2)); then
+    echo "::error::cannot seal: the age public key is malformed"
+    exit 1
+fi
+if ((code != 0)); then
+    echo "::error::cannot seal: LOG_AGE_RECIPIENT$([[ $kind == transit ]] && echo ' and SEAL_AGE_RECIPIENT') is not set"
+    exit 1
+fi
 echo "sealed ${#found[@]} path(s) into $out"

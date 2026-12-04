@@ -14,6 +14,10 @@
     своего файла, а не от вызывающего (проверено на посте в Telegram: telegram.yml получил pages: write, хотя вызывающий
     клиент такого права не давал). Вызывающему нужно только право `actions: write` на сам запуск.
 
+Композитные действия (.github/actions/*/action.yml) - такой же запуск внутри задачи, что это действие использует: права
+запуска нужны этой задаче, и сторож их проверяет. Токен шага берётся из env (шага, задачи, workflow): GH_TOKEN без подмены -
+токен вызывающего, своя подмена - права вызывающего не нужны.
+
 Красное - строкой ::error:: и код 1 (job guards в check-wip.yml, шаг «CI scripts guards» client.yml и server.yml; precheck).
 """
 import glob
@@ -26,6 +30,7 @@ import yaml
 ROOT = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 DISPATCH = re.compile(r"(?:gh\s+workflow\s+run|dispatch-wait\.sh)\s+([\w.-]+\.yml)\b")
 REUSABLE = re.compile(r"^\./\.github/workflows/([\w.-]+\.yml)$")
+COMPOSITE = re.compile(r"^\./\.github/actions/([\w.-]+)$")
 WRITE_ALL = {
     "actions",
     "attestations",
@@ -71,34 +76,68 @@ def declared(job, workflow_permissions):
     return scopes(own) or set()
 
 
-def load(path):
-    document = yaml.safe_load(open(path, encoding="utf-8")) or {}
-    jobs = document.get("jobs") or {}
-    workflow_permissions = document.get("permissions")
-    result = {}
-    for name, body in jobs.items():
-        body = body or {}
-        result[name] = {
-            "scopes": declared(body, workflow_permissions),
-            "dispatched": dispatched(body),
-            "called": called(body),
-        }
-    return result
+def own_token(step, env):
+    """Зовёт ли шаг workflow токеном вызывающего: GH_TOKEN (или GITHUB_TOKEN) не подменён - токен вызывающего,
+    и вызывающему нужны права на запуск. Подмена своим токеном - права вызывающего не нужны."""
+    merged = dict(env or {})
+    merged.update(step.get("env") or {})
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        if name in merged:
+            return str(merged[name]).strip() == "${{ github.token }}"
+    return True
 
 
-def dispatched(job):
+def dispatched_steps(steps, env):
     found = set()
-    for step in job.get("steps") or []:
-        run = step.get("run") if isinstance(step, dict) else None
+    for step in steps or []:
+        if not isinstance(step, dict):
+            continue
+        if not own_token(step, env):
+            continue
+        run = step.get("run")
         if not isinstance(run, str):
             continue
         for line in run.splitlines():
             if re.match(r"\s*#", line):
                 continue
-            if "GH_TOKEN=" in line and "github.token" not in line:
-                continue
             found.update(DISPATCH.findall(line))
     return found
+
+
+def load(path, action_targets):
+    document = yaml.safe_load(open(path, encoding="utf-8")) or {}
+    jobs = document.get("jobs") or {}
+    workflow_permissions = document.get("permissions")
+    workflow_env = document.get("env") or {}
+    result = {}
+    for name, body in jobs.items():
+        body = body or {}
+        env = dict(workflow_env)
+        env.update(body.get("env") or {})
+        targets = dispatched_steps(body.get("steps"), env)
+        for step in body.get("steps") or []:
+            used = step.get("uses") if isinstance(step, dict) else None
+            if not isinstance(used, str):
+                continue
+            match = COMPOSITE.match(used.strip())
+            if match:
+                targets |= action_targets.get(match.group(1), set())
+        result[name] = {
+            "scopes": declared(body, workflow_permissions),
+            "dispatched": targets,
+            "called": called(body),
+        }
+    return result
+
+
+def action_targets(paths):
+    """Запуски workflow внутри композитных действий: по имени действия - список запускаемых workflow."""
+    result = {}
+    for name, path in paths.items():
+        document = yaml.safe_load(open(path, encoding="utf-8")) or {}
+        runs = document.get("runs") or {}
+        result[name] = dispatched_steps(runs.get("steps"), document.get("env"))
+    return result
 
 
 def called(job):
@@ -118,7 +157,10 @@ def required(target_jobs):
 
 def main():
     paths = {os.path.basename(path): path for path in sorted(glob.glob(os.path.join(ROOT, ".github", "workflows", "*.yml")))}
-    workflows = {name: load(path) for name, path in paths.items()}
+    actions = {os.path.basename(os.path.dirname(path)): path for path in
+               sorted(glob.glob(os.path.join(ROOT, ".github", "actions", "*", "action.yml")))}
+    targets = action_targets(actions)
+    workflows = {name: load(path, targets) for name, path in paths.items()}
 
     for name, jobs in workflows.items():
         for job, data in jobs.items():

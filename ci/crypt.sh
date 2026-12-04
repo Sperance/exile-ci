@@ -37,24 +37,32 @@ ensure_age() {
     { netcall read sudo apt-get update -qq && netcall read sudo apt-get install -y -qq age; } >/dev/null 2>&1 || { echo "::error::cannot install age"; return 1; }
 }
 
-# crypt_recipient <имя переменной> -> 0, если значение задано и похоже на открытый ключ age; 1 - не задано; ошибка - неверное значение
+# crypt_recipient <имя переменной> -> 0 - значение задано и похоже на открытый ключ age; 1 - не задано; 2 - задано, но это не ключ age.
+# Ошибка возвращается кодом, а не завершает скрипт: иначе вместе с шифрованием умирал весь шаг и терялся код упавшей команды.
 crypt_recipient() {
     local value=${!1:-}
     [[ -n $value ]] || return 1
-    [[ $value =~ $AGE_RECIPIENT_RE ]] || { echo "::error::$1 is not an age public key (age1...)"; exit 1; }
+    [[ $value =~ $AGE_RECIPIENT_RE ]] || { echo "::error::$1 is not an age public key (age1...)"; return 2; }
+    return 0
 }
 
 # encrypt <log|transit> <входной файл или -> <выходной файл>
 # log - читает только владелец; transit - ещё и CI следующего job'а (нужен SEAL_AGE_RECIPIENT).
-# 0 - зашифровано; 1 - нет ни одного ключа (вызывающий решает, что делать).
+# 0 - зашифровано; 1 - нет ни одного ключа (вызывающий решает, что делать); 2 - ключ задан, но это не открытый ключ age.
 encrypt() {
-    local kind=$1 in=$2 out=$3
+    local kind=$1 in=$2 out=$3 code
     local -a args=() src=()
     [[ $in == - ]] || src=("$in")
-    if crypt_recipient LOG_AGE_RECIPIENT; then
+    code=0
+    crypt_recipient LOG_AGE_RECIPIENT || code=$?
+    ((code == 2)) && return 2
+    if ((code == 0)); then
         args=(-r "$LOG_AGE_RECIPIENT")
         if [[ $kind == transit ]]; then
-            if crypt_recipient SEAL_AGE_RECIPIENT; then
+            code=0
+            crypt_recipient SEAL_AGE_RECIPIENT || code=$?
+            ((code == 2)) && return 2
+            if ((code == 0)); then
                 args+=(-r "$SEAL_AGE_RECIPIENT")
             else
                 args=()

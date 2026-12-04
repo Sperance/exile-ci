@@ -3,8 +3,9 @@
 # Запуск: job `deploy` в server.yml после выкладки сервера без выпуска клиента (Release → server); вручную - Release → server-notes.
 # При выпуске клиента пункты «[сервер]» идут блоком «Уже в игре» поста версии (telegram.yml), отдельного поста нет: раздел к тому времени
 # переименован в номер версии.
-# Один пункт - один пост: после поста в этом репозитории ставится тег server-note-<12 знаков sha256 пункта>; есть тег - пункт уже вышел.
-# Сбой Telegram - предупреждение, теги не ставятся, повтор - Release → server-notes.
+# Один пункт - один пост: до поста в этом репозитории записывается намерение отправить (ref telegram-attempted/<тег>), после поста
+# ставится тег server-note-<12 знаков sha256 пункта; есть тег - пункт уже вышел. Намерение без тега - доставка неопределённа: пункт
+# повторно не постится, тему проверяют вручную. Отказ Telegram - предупреждение, намерение снимается, повтор - Release → server-notes.
 # Секреты: TELEGRAM_BOT_TOKEN, SOURCE_TOKEN (чтение RELEASE_NOTES.md приватного клиента).
 name: Telegram server notes
 run-name: Telegram server notes ${{ inputs.caller }}
@@ -44,15 +45,39 @@ jobs:
           . ci/branches.env
           GH_TOKEN=$SOURCE_TOKEN bash ci/retry.sh read gh api -H "Accept: application/vnd.github.raw" "repos/$CLIENT_REPO/contents/RELEASE_NOTES.md?ref=$CLIENT_BRANCH" > RELEASE_NOTES.md
           bash ci/retry.sh read gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/server-note-" --paginate --jq '.[].ref' > posted.txt
+          bash ci/retry.sh read gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/telegram-attempted/server-note-" --paginate --jq '.[].ref' > attempted.txt
       - name: Post
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 ci/telegram/server_notes.py RELEASE_NOTES.md posted.txt new-tags.txt || true
-          if [ -s new-tags.txt ]; then
+          # Намерение отправить - до поста, тег вышедшего пункта - после: без записи о намерении сбой между постом и
+          # тегом дал бы вторым постом тот же пункт игрокам.
+          code=0
+          python3 ci/telegram/server_notes.py plan RELEASE_NOTES.md posted.txt attempted.txt planned.txt || code=$?
+          if [ "$code" != 0 ]; then
+            echo "::warning::the server notes cannot be composed, nothing is posted: repeat: Release → server-notes"
+            exit 0
+          fi
+          while read -r tag; do
+            [ -n "$tag" ] || continue
+            bash ci/retry.sh idem gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/telegram-attempted/$tag" -f sha="$GITHUB_SHA" >/dev/null
+          done < planned.txt
+          code=0
+          python3 ci/telegram/server_notes.py post RELEASE_NOTES.md posted.txt attempted.txt new-tags.txt || code=$?
+          if [ "$code" = 0 ]; then
             while read -r tag; do
+              [ -n "$tag" ] || continue
               bash ci/retry.sh idem gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
             done < new-tags.txt
-            echo "tagged $(wc -l < new-tags.txt) server notes"
+            echo "tagged $(grep -c . new-tags.txt) server notes"
+          elif [ "$code" = 1 ]; then
+            # Telegram отказал: пост точно не вышел - намерения снимаем, повтор безопасен.
+            while read -r tag; do
+              [ -n "$tag" ] || continue
+              bash ci/retry.sh idem gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/telegram-attempted/$tag" >/dev/null || true
+            done < planned.txt
+            echo "::warning::the server notes post was refused, the notes are not tagged: repeat: Release → server-notes"
+          else
+            echo "::warning::the delivery of the server notes is uncertain: the notes are not posted again, check the topic by hand"
           fi

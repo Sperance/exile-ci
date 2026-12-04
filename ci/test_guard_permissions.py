@@ -32,7 +32,7 @@ jobs:
 """
 
 
-def caller(rights, target="telegram.yml", step="bash ci/dispatch-wait.sh telegram.yml main"):
+def caller(rights, target="telegram.yml", step="bash ci/dispatch-wait.sh telegram.yml main", env=""):
     return f"""
 name: Caller
 on:
@@ -44,16 +44,31 @@ jobs:
 {rights}
     steps:
       - run: {step}
+{env}"""
+
+
+ACTION = """
+name: Composite
+description: a composite action that starts a workflow
+runs:
+  using: composite
+  steps:
+    - run: bash ci/dispatch-wait.sh telegram.yml main
 """
 
 
 class PermissionsGuardTest(unittest.TestCase):
-    def run_guard(self, files):
+    def run_guard(self, files, actions=None):
         with tempfile.TemporaryDirectory() as root:
             folder = os.path.join(root, ".github", "workflows")
             os.makedirs(folder)
             for name, text in files.items():
                 with open(os.path.join(folder, name), "w", encoding="utf-8") as out:
+                    out.write(text)
+            for name, text in (actions or {}).items():
+                action = os.path.join(root, ".github", "actions", name)
+                os.makedirs(action)
+                with open(os.path.join(action, "action.yml"), "w", encoding="utf-8") as out:
                     out.write(text)
             done = subprocess.run([sys.executable, "-I", GUARD, root], capture_output=True, text=True, encoding="utf-8")
             return done.returncode, done.stdout + done.stderr
@@ -102,6 +117,68 @@ jobs:
     def test_start_without_the_right_to_start_is_red(self):
         code, output = self.run_guard({
             "caller.yml": caller("      contents: write"),
+            "telegram.yml": CALLED,
+        })
+        self.assertEqual(code, 1, output)
+        self.assertIn("actions: write", output)
+
+    def test_a_composite_action_that_starts_a_workflow_needs_the_rights_of_its_job(self):
+        code, output = self.run_guard({
+            "caller.yml": """
+name: Caller
+on:
+  workflow_dispatch:
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: ./.github/actions/composite
+""",
+            "telegram.yml": CALLED,
+        }, {"composite": ACTION})
+        self.assertEqual(code, 1, output)
+        self.assertIn("actions: write", output)
+
+    def test_a_composite_action_with_the_rights_of_its_job_is_green(self):
+        code, output = self.run_guard({
+            "caller.yml": """
+name: Caller
+on:
+  workflow_dispatch:
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: ./.github/actions/composite
+""",
+            "telegram.yml": CALLED,
+        }, {"composite": ACTION})
+        self.assertEqual(code, 0, output)
+
+    def test_the_token_of_the_step_decides_whether_the_caller_needs_the_rights(self):
+        step = "bash ci/dispatch-wait.sh telegram.yml main"
+        with_own_token = caller("      contents: write", step=step, env="""        env:
+          GH_TOKEN: ${{ github.token }}
+""")
+        code, output = self.run_guard({"caller.yml": with_own_token, "telegram.yml": CALLED})
+        self.assertEqual(code, 1, output)
+        self.assertIn("actions: write", output)
+        with_own_secret = caller("      contents: write", step=step, env="""        env:
+          GH_TOKEN: ${{ secrets.OTHER_TOKEN }}
+""")
+        code, output = self.run_guard({"caller.yml": with_own_secret, "telegram.yml": CALLED})
+        self.assertEqual(code, 0, output)
+
+    def test_a_line_with_an_inline_token_is_not_skipped_anymore(self):
+        # Строка собирается из двух частей: сторож запуска workflow не пускает голый запуск в исходниках этого репозитория.
+        start = "gh workflow " + "run"
+        code, output = self.run_guard({
+            "caller.yml": caller("      contents: write", step=f"GH_TOKEN=other {start} telegram.yml"),
             "telegram.yml": CALLED,
         })
         self.assertEqual(code, 1, output)

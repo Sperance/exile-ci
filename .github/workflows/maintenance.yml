@@ -1,10 +1,12 @@
 # Обслуживание CI: шесть независимых задач, выбор - по расписанию, пушу или входу task при ручном запуске.
 #   store-status - раз в 6 часов ('17 */6 * * *': 03:17, 09:17, 15:17, 21:17 МСК), сразу после выкладки выпуска (client.yml) и вручную;
-#   cleanup      - раз в сутки ('43 2 * * *') и вручную;
-#   branches     - раз в сутки вместе с cleanup ('43 2 * * *', обход всех черновиков) и вручную (можно по списку, можно с force);
+#   cleanup      - на любом тике расписания (работа повторяемая) и вручную;
+#   branches     - на любом тике расписания вместе с cleanup (обход всех черновиков) и вручную (можно по списку, можно с force);
 #   outdated     - раз в неделю ('29 4 * * 1', понедельник) и вручную;
 #   scan         - раз в неделю ('31 3 * * 1', понедельник) и вручную; вместе с ним идёт полный обход панели (job `panel-full`);
 #   doctor       - вручную и на пуш в main, затронувший этот файл (только она).
+# Ежедневная и часовая работа не привязана к тику: планировщик GitHub тики сдвигает и пропускает, а такая привязка теряла задачу молча.
+# Сторож ci/guard-schedule.py смотрит все задачи расписания и требует, чтобы ежедневная работа шла на любом тике, а недельная - по своему дню.
 # Единственный источник запуска store-status по часам - это расписание (раз в 6 часов): других диспетчеров нет (часовой таймер VPS `exileforge-tick` снят).
 # Расписание задаёт задачу по github.event.schedule; inputs при нём и при пуше пусты.
 #
@@ -192,7 +194,7 @@ jobs:
           bash ci/dispatch-wait.sh telegram.yml main -f mode=auto
 
   cleanup:
-    if: ${{ (github.event_name == 'schedule' && github.event.schedule == '43 2 * * *') || (github.event_name == 'workflow_dispatch' && inputs.task == 'cleanup') }}
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.task == 'cleanup') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -242,7 +244,7 @@ jobs:
   # Влитые черновики пакетов wip-<id>, ветки сессий claude/* и ветки dependabot/* (ci/branches.py): единственный job с contents: write на этот репозиторий. Приватные репозитории читает SOURCE_TOKEN,
   # удаляет в них EXILEFORGE_TOKEN; имена веток в журнал не выводятся, в сводку - оставленные ветки с неприземлёнными коммитами.
   branches:
-    if: ${{ (github.event_name == 'schedule' && github.event.schedule == '43 2 * * *') || (github.event_name == 'workflow_dispatch' && inputs.task == 'branches') }}
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.task == 'branches') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -277,7 +279,7 @@ jobs:
   # Удаляются записи, не использованные несколько суток, лишние в своём семействе и самые давние сверх бюджета (ci/cleanup.py caches). Единственный job
   # с actions: write; ключи и содержимое в журнал не выводятся.
   caches:
-    if: ${{ (github.event_name == 'schedule' && github.event.schedule == '43 2 * * *') || (github.event_name == 'workflow_dispatch' && (inputs.task == 'cleanup' || inputs.task == 'caches')) }}
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.task == 'cleanup' || inputs.task == 'caches')) }}
     runs-on: ubuntu-24.04
     permissions:
       actions: write

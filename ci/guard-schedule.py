@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Сторож расписания: задача магазинов не должна зависеть от одной cron-строки.
+"""Сторож расписания: задача не должна зависеть от одного тика расписания.
 
     python3 -I ci/guard-schedule.py [каталог репозитория]
 
@@ -8,8 +8,15 @@ cron-строке в условии запуска. Планировщик GitHu
 теряла задачу молча: версия, ждавшая модерации прошлой, так и не уходила в магазин (часы, а не минуты).
 Поэтому условие задачи магазинов - любое событие расписания, без сверки cron-строки.
 
-Красное: условие задачи магазинов фильтрует по `github.event.schedule`, либо в расписании workflow'а
-есть cron, которому не отвечает ни одна задача.
+Сторож смотрит все задачи расписания workflow'а, а не одну:
+- задача должна быть достижима: условие пускает её по расписанию, вручную или по пушу;
+- задача магазинов идёт на любом тике расписания (cron-строки в её условии нет);
+- остальные задачи могут называть в условии только недельные cron-строки (день недели задан): ежедневная и
+  часовая работа повторяема и идёт на любом тике, а недельная ждёт своего дня - за её пропуск платит неделя;
+- каждая cron-строка расписания должна запускать хоть одну задачу.
+
+Красное: условие задачи фильтрует по ежедневной или часовой cron-строке, задача недостижима, либо в расписании
+workflow'а есть cron, которому не отвечает ни одна задача.
 """
 import os
 import re
@@ -19,10 +26,18 @@ import yaml
 
 WORKFLOW = os.path.join(".github", "workflows", "maintenance.yml")
 STORE_JOB = "store-status"
+TRIGGERS = ("github.event_name == 'schedule'", "github.event_name == 'workflow_dispatch'", "github.event_name == 'push'")
+SCHEDULE_TIE = re.compile(r"github\.event\.schedule\s*==\s*'([^']+)'")
 
 
 def crons(text):
     return re.findall(r"-\s*cron:\s*'([^']+)'", text) or re.findall(r"-\s*cron:\s*\"([^\"]+)\"", text)
+
+
+def weekly(cron):
+    """Недельная строка: день недели задан (пятое поле)."""
+    fields = cron.split()
+    return len(fields) == 5 and fields[4] != "*"
 
 
 def main():
@@ -36,16 +51,22 @@ def main():
     schedule = (document.get(True) or document.get("on") or {}).get("schedule") or []
     problems = []
     jobs = document.get("jobs") or {}
-    store = jobs.get(STORE_JOB)
-    if store is None:
-        problems.append(f"the workflow has no `{STORE_JOB}` job")
-    else:
-        condition = str(store.get("if") or "")
-        if "github.event_name == 'schedule'" not in condition:
-            problems.append(f"the `{STORE_JOB}` job does not run on the schedule: {condition}")
-        if "github.event.schedule" in condition:
-            problems.append(f"the `{STORE_JOB}` job is tied to one cron string: {condition}")
     known = {str((job.get("if") or "")) for job in jobs.values()}
+    for name, body in jobs.items():
+        condition = str((body or {}).get("if") or "")
+        if not any(trigger in condition for trigger in TRIGGERS):
+            problems.append(f"the `{name}` job is not started by any trigger: {condition or 'no condition'}")
+        if "github.event_name == 'schedule'" not in condition:
+            continue
+        ties = SCHEDULE_TIE.findall(condition)
+        if name == STORE_JOB:
+            if ties:
+                problems.append(f"the `{STORE_JOB}` job is tied to one cron string: {condition}")
+        else:
+            for cron in ties:
+                if not weekly(cron):
+                    problems.append(f"the `{name}` job depends on the tick `{cron}`: a daily or hourly task runs on every tick, "
+                                    "only a weekly one may wait for its day")
     any_schedule = [condition for condition in known if "github.event_name == 'schedule'" in condition and "github.event.schedule" not in condition]
     for entry in schedule:
         cron = entry.get("cron") if isinstance(entry, dict) else entry
@@ -58,7 +79,7 @@ def main():
         print(f"::error::{problem}")
     if problems:
         sys.exit(1)
-    print(f"schedule guard: green ({len(schedule)} cron(s), the store status runs on every tick)")
+    print(f"schedule guard: green ({len(schedule)} cron(s), the store status runs on every tick, no daily task depends on a tick)")
 
 
 if __name__ == "__main__":

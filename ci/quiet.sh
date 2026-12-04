@@ -18,8 +18,12 @@ start=$(date +%s)
 code=$?
 echo "$name: exit $code in $(($(date +%s) - start))s"
 if ((code != 0)); then
-    if encrypt log "$log" "$GITHUB_WORKSPACE/logs/$name.log.enc"; then
+    encrypted=0
+    encrypt log "$log" "$GITHUB_WORKSPACE/logs/$name.log.enc" || encrypted=$?
+    if ((encrypted == 0)); then
         echo "::error::$name failed (exit $code): full log in the encrypted artifact"
+    elif ((encrypted == 2)); then
+        echo "::error::$name failed (exit $code): the age public key is malformed, the log is dropped"
     else
         echo "::error::$name failed (exit $code): LOG_AGE_RECIPIENT is not set, the log is dropped"
     fi
