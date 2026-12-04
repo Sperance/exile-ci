@@ -10,7 +10,7 @@
 Окружение: SERVER_URL и RELEASE_STATUS_TOKEN (нет любого - отчётов нет, прогон зелёный), PLAY_SERVICE_ACCOUNT_JSON, RUSTORE_KEY_ID,
 RUSTORE_PRIVATE_KEY, EXILEFORGE_TOKEN, REPORTS_API_URL и REPORTS_WORK_TOKEN (очередь отчётов сервера - источник падений), GITHUB_TOKEN, GITHUB_REPOSITORY, APP_ID. Вывод перехватывает ci/quiet.sh.
 Выкладка Play: сборка на 20% не меньше суток, открытых боевых падений `crash`+`auto` с её выхода не больше CRASH_LIMIT - выкладка идёт на 100%;
-очередь не прочиталась - доводка не идёт (падения не считаются «нет падений»).
+очередь не прочиталась - доводка не идёт (падения не считаются «нет падений»), и это не notice в зелёном job: предупреждение в журнале и строка в сводке прогона.
 Отчёт PLAY - по худшей из дорожек production и PLAY_TRACK (меньшая доля, при равной - старшая сборка); в отчёте у сборки форма контента
 (`contentSchema`) и обязательность (`mandatory`) из update.json релиза.
 """
@@ -51,6 +51,15 @@ def crash_count(since_ms):
         return None, f"the report queue cannot be read ({type(error).__name__})"
 
 
+def say_summary(line):
+    """Строка в сводку прогона (публична, как журнал): зелёный job не должен прятать непрочитанную очередь."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if not path:
+        return
+    with open(path, "a", encoding="utf-8") as file:
+        file.write(f"- {line}\n")
+
+
 def settle_rollout(play, track, release, update, availability):
     """Выкладка production на долях: через сутки и без лишних падений - доводка до 100%. Возвращает долю после неё."""
     if release.get("status") != "inProgress" or availability >= 1.0:
@@ -61,7 +70,8 @@ def settle_rollout(play, track, release, update, availability):
         return availability
     crashes, reason = crash_count(update["publishedAt"])
     if crashes is None:
-        say(f"::notice::PLAY: promotion held: {reason}, crashes cannot be checked")
+        say(f"::warning::PLAY: promotion held: {reason}, crashes cannot be checked")
+        say_summary(f"PLAY: the promotion to 100% is held ({track}): {reason}, the crashes cannot be checked")
     elif crashes > CRASH_LIMIT:
         say(f"::warning::PLAY: promotion to 100% halted: {crashes} open crash reports since the release (limit {CRASH_LIMIT})")
     else:

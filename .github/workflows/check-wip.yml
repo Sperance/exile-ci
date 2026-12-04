@@ -202,7 +202,7 @@ jobs:
   guards:
     needs: resolve
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -302,7 +302,12 @@ jobs:
           cd cli
           python3 -I scripts/check-release-notes.py RELEASE_NOTES.md
           python3 -I scripts/check-game-notes.py
-          python3 -I scripts/check-report-queue.py "origin/$CLIENT_BRANCH..HEAD"
+          # Как в precheck клиента: нет origin/рабочей ветки - сравнивать не с чем, проверка пропускается, а не падает.
+          if git rev-parse -q --verify "origin/$CLIENT_BRANCH" >/dev/null; then
+            python3 -I scripts/check-report-queue.py "origin/$CLIENT_BRANCH..HEAD"
+          else
+            echo "::notice::no origin/$CLIENT_BRANCH: the report-queue check is skipped"
+          fi
           python3 -I backend/scripts/check-regex-braces.py core/src/main core/src/load app/src/main platform/src/main ui-kit/src/main feature/*/src/main
           python3 -I backend/scripts/check-time-sentinel.py core/src/main app/src/main platform/src/main ui-kit/src/main feature/*/src/main
           python3 -I backend/scripts/check-preposition.py rules-md RULES.md app/src/main/res/values core/src/main ui-kit/src/main feature/*/src/main

@@ -1,7 +1,9 @@
 # Карта «шаг CI -> шаг scripts/precheck.sh»: у каждого job и шага server.yml, client.yml и check-wip.yml есть решение. Сторож: ci/guard-parity.py
 # (job guards в check-wip.yml, шаг «CI scripts guards» в job'ах changes client.yml и resolve server.yml): шаг без строки или строка без шага - красное.
 # Формат: `ключ => precheck:<client|server>:<шаг>[,<шаг>]` либо `ключ => ci-only: <причина>`; ключ - `workflow/job[/имя шага]`, `*` разрешён только у ci-only.
-# Шаги precheck: сервер - format, comment-style-compile-content, snapshots, rules-version, notes-edit, js, panel, tests, regex-braces, gen-tree, time-sentinel, preposition, forbidden-words; клиент - notes-edit, format, guards-compile, lint, tests, notes-structure, game-notes, report-queue, regex-braces, time-sentinel, preposition, forbidden-words.
+# Один шаг CI может иметь несколько строк - по одному репозиторию (шаг release guards проверяет заметки клиента и сервера).
+# Шаг precheck, у которого нет пары в CI, - отдельной строкой `precheck/<client|server>/<шаг> => local-only: <причина>`: иначе сторож красный.
+# Шаги precheck: сервер - format, comment-style-compile-content, snapshots, rules-version, notes-edit, commit-types, js, panel, tests, regex-braces, gen-tree, time-sentinel, preposition, forbidden-words; клиент - notes-edit, format, guards-compile, lint, tests, notes-structure, game-notes, report-queue, commit-types, regex-braces, time-sentinel, preposition, forbidden-words.
 # Новый шаг CI: либо шаг в precheck и строка precheck здесь, либо ci-only с причиной, почему локально его не повторить («Причины красного CI» в rules-md/server/ci.md).
 
 # --- сервер (server.yml)
@@ -71,6 +73,7 @@ check-wip/guards/uses:actions/checkout => ci-only: инфраструктура 
 check-wip/guards/Both repositories with the working branches => ci-only: клоны обоих репозиториев для сторожей
 check-wip/guards/One rules version per release => precheck:server:rules-version
 check-wip/guards/Accumulated notes, important text and wipes => precheck:client:notes-edit
+check-wip/guards/Accumulated notes, important text and wipes => precheck:server:notes-edit
 check-wip/guards/Encrypted log => ci-only: журнал упавшего шага шифруется для владельца
 check-wip/record* => ci-only: запись commit status check-wip на оба коммита
 
@@ -78,3 +81,7 @@ check-wip/record* => ci-only: запись commit status check-wip на оба �
 */*/CI scripts guards => ci-only: сторож самого репозитория exile-ci (сеть и карта), не код игры
 */*/uses:* => ci-only: инфраструктурные действия Actions (checkout, кэш, артефакты, установка инструментов)
 */*/Encrypted log => ci-only: журнал упавшего шага шифруется для владельца
+
+# --- шаги precheck без пары в CI
+precheck/client/commit-types => local-only: в CI своего шага нет: игровой коммит со служебной областью там ловит сторож тестовой сборки (ci/test-history.py), локально - до пуша
+precheck/server/commit-types => local-only: в CI своего шага нет: игровой коммит со служебной областью там ловит сторож тестовой сборки (ci/test-history.py), локально - до пуша
