@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Чистка влитых черновиков пакетов wip-<id> и веток сессий claude/* (.github/workflows/maintenance.yml, задача branches) в ExileForge, ktor-bestgame и exile-ci.
+"""Чистка влитых черновиков пакетов wip-<id>, веток сессий claude/* и веток dependabot/* (.github/workflows/maintenance.yml, задача branches) в ExileForge, ktor-bestgame и exile-ci.
 
-Имя черновика - строго ^wip-[a-z0-9-]+$, ветки сессии - ^claude/.+$: `wip`, `main`, ветка по умолчанию и прочие рабочие ветки не трогаются никогда, в том числе с force.
-Ночной обход (DRAFTS пуст) берёт все wip-* и claude/* репозитория. Без force ветка удаляется, только когда все его коммиты вошли в `wip` или в ветку по умолчанию репозитория: `git cherry <ветка> <черновик>`
+Имя черновика - строго ^wip-[a-z0-9-]+$, ветки сессии - ^claude/.+$ и ^dependabot/.+$: `wip`, `main`, ветка по умолчанию и прочие рабочие ветки не трогаются никогда, в том числе с force.
+Ночной обход (DRAFTS пуст) берёт все wip-*, claude/* и dependabot/* репозитория. Без force ветка удаляется, только когда все его коммиты вошли в `wip` или в ветку по умолчанию репозитория: `git cherry <ветка> <черновик>`
 не оставляет «+» (коммит либо содержится в ветке, либо совпадает с чужим по patch-id - координатор вливает пакеты cherry-pick'ом, sha другие).
+Ветка с неприземлённой работой удаляется только по явному решению владельца: ручной запуск задачи branches с непустым списком DRAFTS и FORCE=true - решение
+назвать ветку; без этого решения ветка остаётся и попадает в сводку прогона вместе со списком неприземлённых коммитов.
 Читает голый клон веток (приватные - токеном SOURCE_TOKEN, exile-ci - GITHUB_TOKEN), удаляет Git push с точным lease на проверенный SHA:
 EXILEFORGE_TOKEN для ExileForge и ktor-bestgame (нужен Contents: write), GITHUB_TOKEN для exile-ci. Нет токена или SHA изменился - предупреждение
 со счётчиком, остальные репозитории идут дальше.
 
-Окружение: DRAFTS - пары `репозиторий:ветка` через пробел (пусто - все wip-* и claude/* трёх репозиториев), FORCE=true - без проверки влития
+Окружение: DRAFTS - пары `репозиторий:ветка` через пробел (пусто - все wip-*, claude/* и dependabot/* трёх репозиториев), FORCE=true - без проверки влития
 (только с явным DRAFTS), SOURCE_TOKEN, EXILEFORGE_TOKEN, GITHUB_TOKEN, GITHUB_STEP_SUMMARY.
-В публичный журнал - только счётчики: имена веток приватных репозиториев не выводятся.
+В публичный журнал - только счётчики; в сводку прогона - счётчики и оставленные ветки с их неприземлёнными коммитами (решение владельца нужно по ним).
 Использование: ci/branches.py
 """
 import base64
@@ -30,6 +32,7 @@ REPOS = ("ExileForge", "ktor-bestgame", "exile-ci")
 PRIVATE = ("ExileForge", "ktor-bestgame")
 DRAFT = re.compile(r"^wip-[a-z0-9-]+$")
 SESSION = re.compile(r"^claude/.+$")
+DEPENDABOT = re.compile(r"^dependabot/.+$")
 UPSTREAM = "wip"
 
 
@@ -73,21 +76,26 @@ def delete_checked(repo, token, directory, branch, sha):
     return remote_git("once", token, directory, "push", "--porcelain", f"--force-with-lease={ref}:{sha}", url, f":{ref}")
 
 
-def integrated(directory, draft, upstreams):
-    """Каждый коммит черновика есть в какой-то из веток (содержится или совпадает по patch-id): часть пакета могла уйти в wip, часть - в основную
-    ветку, поэтому «+» считается по пересечению ответов `git cherry` всех веток; пустой остаток - влито. Ошибка git - не влито."""
+def unlanded(directory, draft, upstreams):
+    """Неприземлённые коммиты черновика: те, которых нет ни в одной из веток (содержится или совпадает по patch-id).
+    `git cherry` печатает «+» для коммита, которого нет в ветке; остаток считается по пересечению ответов всех веток -
+    часть пакета могла уйти в wip, часть - в основную ветку. Ошибка git - None (состояние не прочитано)."""
     left = None
     for upstream in upstreams:
-        out = git(directory, "cherry", upstream, draft)
+        out = git(directory, "cherry", "-v", upstream, draft)
         if out.returncode != 0:
-            return False
-        plus = {line.split()[1] for line in out.stdout.splitlines() if line.startswith("+")}
-        left = plus if left is None else left & plus
-    return not left
+            return None
+        plus = {}
+        for line in out.stdout.splitlines():
+            if line.startswith("+"):
+                parts = line.split(maxsplit=2)
+                plus[parts[1]] = parts[2] if len(parts) > 2 else ""
+        left = plus if left is None else {sha: plus[sha] for sha in left if sha in plus}
+    return left or {}
 
 
 def sweepable(branch):
-    return bool(DRAFT.match(branch) or SESSION.match(branch))
+    return bool(DRAFT.match(branch) or SESSION.match(branch) or DEPENDABOT.match(branch))
 
 
 def parse_drafts(text):
@@ -106,19 +114,25 @@ def main():
     if force and not explicit:
         fail("force needs an explicit drafts list")
     counts = {repo: {"deleted": 0, "kept": 0, "refused": 0} for repo in REPOS}
+    kept = {repo: [] for repo in REPOS}
     for repo in REPOS:
         wanted = [branch for r, branch in explicit if r == repo]
         if explicit and not wanted:
             continue
-        sweep(repo, wanted, force, counts[repo])
+        sweep(repo, wanted, force, counts[repo], kept[repo])
     lines = [f"{repo}: deleted {c['deleted']}, kept (not integrated) {c['kept']}, refused {c['refused']}" for repo, c in counts.items()]
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as file:
             file.write("### Branch drafts and session branches\n" + "\n".join(f"- {line}" for line in lines) + "\n")
+            for repo, branches in kept.items():
+                for branch, commits in branches:
+                    file.write(f"- {repo}: `{branch}` keeps {len(commits)} unlanded commit(s)\n")
+                    for sha, subject in commits.items():
+                        file.write(f"  - `{sha[:12]}` {subject}\n")
 
 
-def sweep(repo, wanted, force, count):
+def sweep(repo, wanted, force, count, kept):
     name = repo
     read, write = read_token(repo), delete_token(repo)
     if not read:
@@ -139,20 +153,27 @@ def sweep(repo, wanted, force, count):
         heads = dict(line.split() for line in git(
             directory, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"
         ).stdout.splitlines())
-        candidates = wanted or [h for h in heads if h.startswith("wip-") or h.startswith("claude/")]
+        candidates = wanted or [h for h in heads if h.startswith("wip-") or h.startswith("claude/") or h.startswith("dependabot/")]
         upstreams = [u for u in dict.fromkeys([UPSTREAM, default]) if u in heads]
         for branch in candidates:
             if not sweepable(branch) or branch == default:
                 count["refused"] += 1
-                say(f"::warning::{name}: a name outside wip-<id> and claude/* refused")
+                say(f"::warning::{name}: a name outside wip-<id>, claude/* and dependabot/* refused")
                 continue
             if branch not in heads:
                 say(f"{name}: a requested draft is already gone")
                 continue
             sha = heads[branch]
-            if not force and (not upstreams or not integrated(directory, sha, upstreams)):
-                count["kept"] += 1
-                continue
+            if not force:
+                left = unlanded(directory, sha, upstreams) if upstreams else None
+                if left is None:
+                    count["kept"] += 1
+                    say(f"::warning::{name}: the merged state of a branch could not be read, the branch is kept")
+                    continue
+                if left:
+                    count["kept"] += 1
+                    kept.append((branch, left))
+                    continue
             if not write:
                 count["refused"] += 1
                 say(f"::warning::{name}: no token with Contents: write, draft not deleted")
