@@ -8,8 +8,9 @@
                                                       предупреждение, отчёт повторит почасовой запуск.
 
 Окружение: SERVER_URL и RELEASE_STATUS_TOKEN (нет любого - отчётов нет, прогон зелёный), PLAY_SERVICE_ACCOUNT_JSON, RUSTORE_KEY_ID,
-RUSTORE_PRIVATE_KEY, EXILEFORGE_TOKEN, REPORTS_WORK_TOKEN, GITHUB_TOKEN, GITHUB_REPOSITORY, APP_ID. Вывод перехватывает ci/quiet.sh.
-Выкладка Play: сборка на 20% не меньше суток, открытых боевых падений `crash`+`auto` с её выхода не больше CRASH_LIMIT - выкладка идёт на 100%.
+RUSTORE_PRIVATE_KEY, EXILEFORGE_TOKEN, REPORTS_API_URL и REPORTS_WORK_TOKEN (очередь отчётов сервера - источник падений), GITHUB_TOKEN, GITHUB_REPOSITORY, APP_ID. Вывод перехватывает ci/quiet.sh.
+Выкладка Play: сборка на 20% не меньше суток, открытых боевых падений `crash`+`auto` с её выхода не больше CRASH_LIMIT - выкладка идёт на 100%;
+очередь не прочиталась - доводка не идёт (падения не считаются «нет падений»).
 Отчёт PLAY - по худшей из дорожек production и PLAY_TRACK (меньшая доля, при равной - старшая сборка); в отчёте у сборки форма контента
 (`contentSchema`) и обязательность (`mandatory`) из update.json релиза.
 """
@@ -36,11 +37,18 @@ def report_direct(update, attempts=1):
 
 
 def crash_count(since_ms):
+    """Открытые боевые падения из очереди отчётов сервера - тот же источник, что и номера отчётов в трейлерах коммитов
+    (GitHub Issues - только история). Возвращает (число, "") или (None, причина): состояние, которое не прочиталось,
+    не превращается ни в «падений нет», ни в «все открыты» - выкладку тогда не доводим."""
+    base = os.environ.get("REPORTS_API_URL", "").strip()
     token = os.environ.get("REPORTS_WORK_TOKEN", "").strip()
-    if not token:
-        return None
-    reports = open_reports(os.environ["SERVER_URL"], token, labels="crash,auto", withoutLabels="test,stand:test", since=since_ms)
-    return sum(1 for report in reports if report["openedAt"] >= since_ms)
+    if not base or not token:
+        return None, "REPORTS_API_URL or REPORTS_WORK_TOKEN is missing"
+    try:
+        reports = open_reports(base, token, labels="crash,auto", withoutLabels="test,stand:test", since=since_ms)
+        return sum(1 for report in reports if report["openedAt"] >= since_ms), ""
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return None, f"the report queue cannot be read ({type(error).__name__})"
 
 
 def settle_rollout(play, track, release, update, availability):
@@ -51,9 +59,9 @@ def settle_rollout(play, track, release, update, availability):
     if age < PROMOTE_AFTER_MS:
         say(f"PLAY: {update['versionName']} at {availability:.0%}, {age // 3600000} h since the release, waiting for 24 h")
         return availability
-    crashes = crash_count(update["publishedAt"])
+    crashes, reason = crash_count(update["publishedAt"])
     if crashes is None:
-        say("::notice::PLAY: promotion held: REPORTS_WORK_TOKEN is missing, crashes cannot be checked")
+        say(f"::notice::PLAY: promotion held: {reason}, crashes cannot be checked")
     elif crashes > CRASH_LIMIT:
         say(f"::warning::PLAY: promotion to 100% halted: {crashes} open crash reports since the release (limit {CRASH_LIMIT})")
     else:

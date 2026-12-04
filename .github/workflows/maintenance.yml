@@ -14,14 +14,14 @@
 # (POST admin/release/channels, ChannelStatusReport; сервер сам поднимает минимальную ревизию, когда сборка у всех каналов раздана
 # целиком сутки). Прямой канал отчитывается по последнему релизу этого репозитория. Канал без ключей магазина пропускается, как будто
 # его нет; без SERVER_URL и RELEASE_STATUS_TOKEN прогон красный: экран «Версии» в игре остаётся без данных.
-# Выкладку Play доводит до 100%: сборка на 20% не меньше суток и не больше 3 открытых Issues crash+auto ExileForge с её выхода -
-# ci/store-status.py; при всплеске падений доводка останавливается с предупреждением, пока их не разберут.
+# Выкладку Play доводит до 100%: сборка на 20% не меньше суток и не больше 3 открытых отчётов очереди (crash+auto, без тестового стенда) с её выхода -
+# ci/store-status.py; при всплеске падений доводка останавливается с предупреждением, пока их не разберут. Очередь не прочиталась - доводка не идёт.
 # RuStore, ручная выкладка (ci/rustore_manual.py): открытый Issue «[RuStore] Загрузить X вручную» закрывается, когда X в магазине;
 # когда магазин ничего не модерирует, а живая версия сменилась после прошлой попытки - client.yml запускается в режиме stores (actions: write).
 # Журнал публичен: скрипты идут через ci/quiet.sh, в журнал - короткие строки (канал, версия, доля), подробности падения - в
 # зашифрованном артефакте (age, открытый ключ vars.LOG_AGE_RECIPIENT).
-# Секреты: RELEASE_STATUS_TOKEN, PLAY_SERVICE_ACCOUNT_JSON, RUSTORE_KEY_ID, RUSTORE_PRIVATE_KEY, EXILEFORGE_TOKEN (проверка падений),
-# Переменные: LOG_AGE_RECIPIENT, SERVER_URL (адрес сервера с https://, без слеша в конце), PLAY_TRACK (дорожка Play, ci/play.py).
+# Секреты: RELEASE_STATUS_TOKEN, PLAY_SERVICE_ACCOUNT_JSON, RUSTORE_KEY_ID, RUSTORE_PRIVATE_KEY, EXILEFORGE_TOKEN (ручная выкладка в RuStore), REPORTS_WORK_TOKEN (очередь отчётов: падения),
+# Переменные: LOG_AGE_RECIPIENT, SERVER_URL (адрес сервера с https://, без слеша в конце), REPORTS_API_URL (адрес очереди отчётов), PLAY_TRACK (дорожка Play, ci/play.py).
 #
 # Задача cleanup:
 # Чистка платного хранилища GitHub (бесплатно 0,5 ГБ на аккаунт, считаются только приватные репозитории): раз в сутки (расписание ниже) и вручную.
@@ -126,6 +126,7 @@ jobs:
       cancel-in-progress: false
     env:
       SERVER_URL: ${{ vars.SERVER_URL }}
+      REPORTS_API_URL: ${{ vars.SERVER_URL }}
       RELEASE_STATUS_TOKEN: ${{ secrets.RELEASE_STATUS_TOKEN }}
       PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
       PLAY_TRACK: ${{ vars.PLAY_TRACK }}

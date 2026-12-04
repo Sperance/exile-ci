@@ -46,6 +46,12 @@ class InvalidReportReference(Unreadable):
     pass
 
 
+class ReportQueueUnreadable(Unreadable):
+    """Очередь отчётов сервера не прочиталась. Номера в трейлерах коммитов - это номера отчётов очереди, а не
+    GitHub Issues: без очереди состояние отчётов неизвестно, и молчать о нём нельзя (сводка выпуска показывала бы
+    закрытые давно отчёты как открытые)."""
+
+
 def run(directory, *args):
     done = net.run(net.READ, ["git", "-C", directory, *args], capture_output=True)
     return done.stdout if done.returncode == 0 else None
@@ -277,12 +283,14 @@ def next_versions(last):
 
 
 def open_report_numbers(numbers):
+    """Номера отчётов очереди, которые ещё открыты. Читается очередь сервера (REPORTS_API_URL, REPORTS_WORK_TOKEN) -
+    GitHub Issues - только история. Непрочитанная очередь - ошибка, а не «все открыты» и не «все закрыты»."""
     if not numbers:
         return []
     base = os.environ.get("REPORTS_API_URL", "").strip()
     token = os.environ.get("REPORTS_WORK_TOKEN", "").strip()
     if not base or not token:
-        raise Unreadable("Report queue URL or work token is missing")
+        raise ReportQueueUnreadable("the report queue URL or the work token is missing")
     try:
         still = []
         for start in range(0, len(numbers), 200):
@@ -290,7 +298,7 @@ def open_report_numbers(numbers):
             still.extend(report["number"] for report in open_reports(base, token, numbers=",".join(map(str, requested))))
         return still
     except (OSError, ValueError, KeyError, TypeError) as error:
-        raise Unreadable("Could not read open reports for the release preview") from error
+        raise ReportQueueUnreadable("Could not read open reports for the release preview") from error
 
 
 def command_preview(args):
@@ -406,6 +414,9 @@ def main():
         sys.exit(args.handler(args))
     except InvalidReportReference as error:
         say(f"report registry: {error}")
+        sys.exit(1)
+    except ReportQueueUnreadable as error:
+        say(f"report queue: {error}; the state of the reports is unknown, the release preview is not written")
         sys.exit(1)
     except Unreadable as error:
         say(f"release guards: cannot read the git history: {error}; the clones fetch blobs lazily, so rerun the job instead of editing the notes")

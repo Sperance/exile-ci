@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 import subprocess
@@ -47,6 +48,29 @@ class ReleaseReportTest(unittest.TestCase):
             with patch.object(release_state, "open_reports", return_value=[{"number": 43}]) as reports:
                 self.assertEqual(release_state.open_report_numbers([42, 43]), [43])
                 reports.assert_called_once_with("https://example.test", "fixture", numbers="42,43")
+
+    def test_release_preview_fails_closed_when_the_queue_cannot_be_read(self):
+        with patch.dict(os.environ, {"REPORTS_API_URL": "https://example.test", "REPORTS_WORK_TOKEN": "fixture"}):
+            with patch.object(release_state, "open_reports", side_effect=ValueError("broken answer")):
+                with self.assertRaises(release_state.ReportQueueUnreadable):
+                    release_state.open_report_numbers([42])
+        with patch.dict(os.environ, {"REPORTS_API_URL": "", "REPORTS_WORK_TOKEN": ""}, clear=True):
+            with self.assertRaises(release_state.ReportQueueUnreadable):
+                release_state.open_report_numbers([42])
+
+    def test_play_gate_holds_the_promotion_when_the_queue_cannot_be_read(self):
+        store_status = importlib.util.spec_from_file_location("store_status", os.path.join(os.path.dirname(__file__), "store-status.py"))
+        module = importlib.util.module_from_spec(store_status)
+        store_status.loader.exec_module(module)
+        with patch.dict(os.environ, {"REPORTS_API_URL": "https://example.test", "REPORTS_WORK_TOKEN": "fixture"}):
+            with patch.object(module, "open_reports", side_effect=ValueError("broken answer")):
+                crashes, reason = module.crash_count(0)
+        self.assertIsNone(crashes)
+        self.assertIn("report queue", reason)
+        with patch.dict(os.environ, {"REPORTS_API_URL": "", "REPORTS_WORK_TOKEN": ""}, clear=True):
+            crashes, reason = module.crash_count(0)
+        self.assertIsNone(crashes)
+        self.assertIn("REPORTS_API_URL", reason)
 
     def test_numbers_from_different_queues_never_share_a_release_target(self):
         repo = "owner/client"
