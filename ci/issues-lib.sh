@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Закрывает только отчёты с указанием очереди в коммитах выпуска через рабочий API.
+# Боевая карточка, исправленная на тесте (метки `fixed-on-test` и `fixed-in-qa:<сборка>`), закрывается выпуском автоматически:
+# сборка берётся из метки, сервер сверяет её с меткой карточки и отказывает при несовпадении.
 . "$(dirname "${BASH_SOURCE[0]}")/retry.sh"
+
+lib_dir=$(dirname "${BASH_SOURCE[0]}")
 
 qa_in_release() {
   local build=$1 released=$2 checkout=$3 private_repo=$4 commit
@@ -18,27 +22,15 @@ qa_in_release() {
 queue_release_state() {
   local url=$1 test=$2 n=$3 label=$4 head
   head=$(netcall read curl -sS --fail -G -H "Authorization: Bearer $REPORTS_WORK_TOKEN" --data "number=$n" "$url/get") || return 1
-  printf '%s' "$head" | python3 -I -c '
-import json, sys
-detail = json.load(sys.stdin)["data"]
-s = detail["summary"]
-if s.get("test", False) != (sys.argv[1] == "true") or s["number"] != int(sys.argv[2]):
-    sys.exit(1)
-state = s.get("state", "open")
-labels = set(s.get("labels", []))
-if state == "closed" and s.get("stateReason") == "completed" and sys.argv[3] in labels:
-    print("done")
-elif state == "closed":
-    print("kept")
-elif state != "open":
-    sys.exit(1)
-elif labels & {"disputed", "in-progress"} or s.get("workId") or detail.get("authorReplyAfterVerificationAt", 0) > 0:
-    print("waiting")
-elif "ready" not in labels and "verified" not in labels:
-    print("waiting")
-else:
-    print(int(s["revision"]), int(s.get("readyBuild", 0)))
-' "$test" "$n" "$label"
+  printf '%s' "$head" | python3 -I "$lib_dir/release_close.py" state "$test" "$n" "$label"
+}
+
+report_line() {
+  local line=$1
+  echo "$line"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    echo "$line" >> "$GITHUB_STEP_SUMMARY"
+  fi
 }
 
 release_state_unchanged() {
@@ -46,17 +38,20 @@ release_state_unchanged() {
   case $state in
     done|kept) echo "#$n ($test): $state" ;;
     waiting) echo "#$n ($test): work or author response is pending, keeping the report open" ;;
+    no-build) report_line "#$n ($test): fixed on the test stand, but the label fixed-in-qa:<build> names no build: the release does not close it, the report stays open" ;;
     *) return 1 ;;
   esac
 }
 
 queue_close() {
-  local url=$1 test=$2 n=$3 label=$4 released=$5 checkout=$6 private_repo=$7 state revision ready_build body reply code
+  local url=$1 test=$2 n=$3 label=$4 released=$5 checkout=$6 private_repo=$7 state revision ready_build source body reply code
   state=$(queue_release_state "$url" "$test" "$n" "$label") || return 1
   if release_state_unchanged "$state" "$n" "$test"; then return 0; fi
-  read -r revision ready_build <<<"$state"
+  read -r revision ready_build source <<<"$state"
   # QA-сборка, в которой правка попала в клиент, должна быть в этом выпуске: иначе отчёт (и тестовый, и продовый) ждёт.
-  if [[ $test == true ]] || [[ $ready_build =~ ^[1-9][0-9]*$ ]]; then
+  # Боевая карточка «исправлено на тесте» - исключение: её сборку сверяет сервер с меткой карточки, а не выпуск (у боевой
+  # очереди выпуск не знает, и сверять с ним нечего).
+  if [[ $test == true ]] || [[ $source == ready && $ready_build =~ ^[1-9][0-9]*$ ]]; then
     code=0
     qa_in_release "$ready_build" "$released" "$checkout" "$private_repo" || code=$?
     if [[ $code == 1 ]]; then

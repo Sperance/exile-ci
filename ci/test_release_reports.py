@@ -101,10 +101,13 @@ class ReleaseReportTest(unittest.TestCase):
     def close_report(self, before=None, after=None, written=None, test=False):
         with tempfile.TemporaryDirectory() as scratch:
             posted = Path(scratch) / "posted"
+            request = Path(scratch) / "request"
+            summary = Path(scratch) / "summary"
             result = subprocess.run(
                 ["bash", "-eu", "-c", """
 source "$1"
-posted=$2 before=$3 after=$4 written=$5 test=$6
+posted=$2 before=$3 after=$4 written=$5 test=$6 request=$7 summary=$8
+export GITHUB_STEP_SUMMARY="$summary"
 qa_in_release() { [[ $1 == 6353 ]] || return 2; }
 netcall() {
   case $1 in
@@ -116,6 +119,7 @@ netcall() {
       ;;
     idem)
       touch "$posted"
+      printf '%s\n' "$@" > "$request"
       [[ -n $written ]] || return 22
       printf '%s\n' "$written"
       ;;
@@ -125,10 +129,19 @@ netcall() {
 REPORTS_WORK_TOKEN=fixture close_issues https://example.test "$test" v1.2.3 42
 """, "fixture", os.path.join(os.path.dirname(__file__), "issues-lib.sh"), str(posted),
                  *(json.dumps({"data": value}) if value is not None else "" for value in (before, after, written)),
-                 "true" if test else "false"],
+                 "true" if test else "false", str(request), str(summary)],
                 capture_output=True, text=True, check=False,
             )
+            self.request_body = request.read_text(encoding="utf-8") if request.exists() else ""
+            self.summary_body = summary.read_text(encoding="utf-8") if summary.exists() else ""
             return result, posted.exists()
+
+    def request_json(self):
+        """Тело запроса release-close: карточка, ревизия, очередь и сборка."""
+        for line in self.request_body.splitlines():
+            if line.startswith('{"number"'):
+                return json.loads(line)
+        return None
 
     def test_release_closure_accepts_omitted_open_state(self):
         result, posted = self.close_report(
@@ -207,3 +220,44 @@ REPORTS_WORK_TOKEN=fixture close_issues https://example.test "$test" v1.2.3 42
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(posted, before is not None)
                 self.assertIn("could not verify release closure", result.stderr)
+
+    def test_release_closure_closes_a_prod_report_fixed_on_the_test_stand(self):
+        # Сборка 4242 не в выпуске: боевую карточку «исправлено на тесте» сверяет сервер с её меткой, а не выпуск.
+        result, posted = self.close_report(
+            before={"summary": {"number": 42, "revision": 9, "labels": ["fixed-on-test", "fixed-in-qa:4242"]}},
+            written={"number": 42, "state": "closed", "stateReason": "completed", "labels": ["v1.2.3"]},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(posted)
+        self.assertIn("closed in v1.2.3", result.stdout)
+        request = self.request_json()
+        self.assertEqual(request["readyBuild"], 4242)
+        self.assertFalse(request["test"])
+
+    def test_release_closure_keeps_a_prod_report_fixed_on_test_without_a_build(self):
+        result, posted = self.close_report(
+            before={"summary": {"number": 42, "revision": 9, "labels": ["fixed-on-test"]}},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(posted)
+        self.assertIn("fixed-in-qa", self.summary_body)
+        self.assertIn("#42", self.summary_body)
+
+    def test_release_closure_keeps_a_fixed_report_with_work_or_a_dispute(self):
+        for fields in ({"labels": ["fixed-on-test", "fixed-in-qa:4242", "disputed"]},
+                       {"labels": ["fixed-on-test", "fixed-in-qa:4242", "in-progress"]},
+                       {"labels": ["fixed-on-test", "fixed-in-qa:4242"], "workId": "other"}):
+            with self.subTest(fields=fields):
+                result, posted = self.close_report(before={"summary": {"number": 42, "revision": 9, **fields}})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("keeping the report open", result.stdout)
+                self.assertFalse(posted)
+
+    def test_release_closure_ignores_the_fix_labels_of_a_test_report(self):
+        result, posted = self.close_report(
+            before={"summary": {"number": 42, "test": True, "revision": 9, "labels": ["fixed-on-test", "fixed-in-qa:4242"]}},
+            test=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(posted)
+        self.assertIn("keeping the report open", result.stdout)
