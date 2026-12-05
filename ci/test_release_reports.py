@@ -243,6 +243,17 @@ REPORTS_WORK_TOKEN=fixture close_issues https://example.test "$test" v1.2.3 42
         self.assertIn("fixed-in-qa", self.summary_body)
         self.assertIn("#42", self.summary_body)
 
+    def test_release_closure_waits_for_a_prod_report_with_a_build_but_without_the_test_label(self):
+        # Сервер читает сборку из метки `fixed-in-qa:<сборка>` только вместе с `fixed-on-test`
+        # (ReportLabels.fixedOnTestBuild): без этой метки карточка ждёт, как до этого коммита.
+        result, posted = self.close_report(
+            before={"summary": {"number": 42, "revision": 9, "labels": ["fixed-in-qa:4242"]}},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(posted)
+        self.assertIn("keeping the report open", result.stdout)
+        self.assertEqual(self.request_body, "")
+
     def test_release_closure_keeps_a_fixed_report_with_work_or_a_dispute(self):
         for fields in ({"labels": ["fixed-on-test", "fixed-in-qa:4242", "disputed"]},
                        {"labels": ["fixed-on-test", "fixed-in-qa:4242", "in-progress"]},

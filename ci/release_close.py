@@ -10,7 +10,8 @@
   `no-build`                    - боевая карточка «исправлено на тесте» без сборки в метке: закрыть нельзя;
   `<ревизия> <сборка> <источник>` - карточка готова к закрытию. Источник `ready` - сборка карточки (её сверяет выпуск с QA-сборкой),
   `qa` - сборка из метки `fixed-in-qa:<сборка>` (её сверяет сервер с меткой карточки: назвать сборку обязательно).
-Метки боевой карточки, исправленной на тесте: `fixed-on-test` и `fixed-in-qa:<сборка>` - сервер читает их так же.
+Метки боевой карточки, исправленной на тесте: `fixed-on-test` и сборка в метке `fixed-in-qa:<сборка>`. Сервер читает сборку
+только вместе с `fixed-on-test` (ReportLabels.fixedOnTestBuild), так что и CI ждёт обе метки.
 """
 import json
 import sys
@@ -35,8 +36,10 @@ def qa_build(labels):
 
 
 def fixed_on_test(labels):
-    """Метки правки, проверенной на тесте: `fixed-on-test` и/или `fixed-in-qa:<сборка>`."""
-    return FIXED_ON_TEST in labels or any(label.startswith(FIXED_IN_QA) for label in labels)
+    """Метка правки, проверенной на тесте: `fixed-on-test` - как её читает сервер (ReportLabels.fixedOnTestBuild).
+
+    Сборку сервер читает только вместе с этой меткой, поэтому карточка с одной меткой `fixed-in-qa:<сборка>` ждёт."""
+    return FIXED_ON_TEST in labels
 
 
 def state(detail, test, number, label):
