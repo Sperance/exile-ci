@@ -14,7 +14,7 @@
 Паритет двусторонний: у каждого шага CI есть строка карты, и у каждого шага precheck - либо строка `precheck:` (есть шаг CI, что его проверяет),
 либо строка `local-only:` с причиной (в CI такого шага нет и он не нужен).
 Красное: шаг или job без строки (новый шаг без решения); строка без шага (устарела); подстановка `*` у цели precheck; шаг precheck из карты не найден в
-переданном файле precheck.sh; шаг precheck без пары в CI и без строки `local-only:` (файлы клиента и сервера job guards check-wip достаёт из обоих
+переданном файле precheck.sh (и у цели `precheck:`, и у правила `local-only:` - устаревшее правило молча перестало закрывать шаг); шаг precheck без пары в CI и без строки `local-only:` (файлы клиента и сервера job guards check-wip достаёт из обоих
 репозиториев; в других job'ах проверка пропускается).
 Что гоняет precheck и чего нет - rules-md/process/ci.md клиента и rules-md/server/ci.md сервера.
 """
@@ -104,8 +104,11 @@ def precheck_steps(path):
             | set(STEP_IN_PRECHECK_FAIL.findall(text)))
 
 
-def local_only(rules, problems):
-    """Шаги precheck без пары в CI: ключ `precheck/<client|server>/<шаг>`, цель `local-only: <причина>`."""
+def local_only(rules, problems, available):
+    """Шаги precheck без пары в CI: ключ `precheck/<client|server>/<шаг>`, цель `local-only: <причина>`.
+
+    Шаг правила проверяется по файлу precheck, как цель `precheck:` (переименованный или удалённый шаг иначе
+    оставлял правило, которое молча ничего не закрывает)."""
     found = {}
     for number, key, target in rules:
         if not target.startswith("local-only:"):
@@ -114,7 +117,10 @@ def local_only(rules, problems):
         if len(parts) != 3 or parts[0] != "precheck" or parts[1] not in ("client", "server") or not parts[2]:
             problems.append(f"ci/precheck-map.txt:{number}: a local-only rule names the step as `precheck/<client|server>/<step>`")
             continue
-        found.setdefault(parts[1], set()).add(parts[2])
+        repo, step = parts[1], parts[2]
+        if repo in available and step not in available[repo]:
+            problems.append(f"ci/precheck-map.txt:{number}: the {repo} scripts/precheck.sh has no step `{step}`")
+        found.setdefault(repo, set()).add(step)
     return found
 
 
@@ -155,7 +161,7 @@ def main():
             for step in steps.split(","):
                 if repo in available and step not in available[repo]:
                     problems.append(f"ci/precheck-map.txt:{number}: the {repo} scripts/precheck.sh has no step `{step}`")
-    local = local_only(rules, problems)
+    local = local_only(rules, problems, available)
     for repo, steps in available.items():
         for step in sorted(steps - covered.get(repo, set()) - local.get(repo, set())):
             problems.append(f"the {repo} scripts/precheck.sh has the step `{step}` and no CI step checks it: "
