@@ -224,17 +224,21 @@ def check_important(args, trailers, posted, attempted):
     if work_data != wip_data:
         tag = important_tag(work_data) if work_data.strip() else ""
         appended = work_lines <= wip_lines
-        if tag and tag in posted and appended:
+        # Опубликованный текст (и текст, отправка которого уже начата) рабочей ветки не ищется в wip:
+        # wip начат заново, и «потерянные» строки старого текста - это не потеря.
+        posted_here = bool(tag) and tag in posted
+        attempted_here = bool(tag) and tag in attempted
+        if posted_here and appended:
             say("important: the text of the working branch is already posted (tag exists), and wip appends to it: start IMPORTANT.md anew")
             red = True
-        elif tag and tag in attempted and appended:
+        elif attempted_here and appended:
             say("important: the post of the text of the working branch was attempted and the tag is missing: the delivery is uncertain, "
                 "the text is not posted again; check the topic by hand and start IMPORTANT.md anew")
             red = True
-        else:
+        elif not posted_here and not attempted_here:
             lost = work_lines - wip_lines
             if lost and not trailers["Notes-Edit"]:
-                say(f"important: {len(lost)} line(s) of the unposted IMPORTANT.md of the working branch are missing or changed on wip "
+                say(f"important: {len(lost)} line(s) of the IMPORTANT.md of the working branch are missing or changed on wip "
                     f"(hashes: {', '.join(sorted(short(line) for line in lost)[:20])}); to delete or reword add the trailer "
                     f"'Notes-Edit: <reason>' to a wip commit")
                 red = True

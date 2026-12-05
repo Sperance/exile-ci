@@ -272,3 +272,28 @@ REPORTS_WORK_TOKEN=fixture close_issues https://example.test "$test" v1.2.3 42
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(posted)
         self.assertIn("keeping the report open", result.stdout)
+
+    def important_guard(self, work, wip, posted=(), attempted=()):
+        """Ответ сторожа «Важного»: красный ли и что он сказал (текст рабочей ветки и текст wip)."""
+        args = SimpleNamespace(srv="srv", srv_work="work", srv_wip="wip")
+        said = []
+        with patch.object(release_state, "show", side_effect=lambda directory, ref, path: (work if ref == "work" else wip).encode("utf-8")):
+            with patch.object(release_state, "say", side_effect=said.append):
+                red = release_state.check_important(args, {"Notes-Edit": []}, set(posted), set(attempted))
+        return red, said
+
+    def test_release_guard_is_green_when_the_posted_text_is_rewritten_on_wip(self):
+        # Рабочая ветка держит уже опубликованный текст, wip начат заново: «потерянные» строки старого текста -
+        # это не потеря (его публиковали), и до перестройки сторож молчал в этом состоянии.
+        work = "# Важное\n\n- опубликованная строка\n"
+        wip = "# Важное\n\n- новая строка\n"
+        red, said = self.important_guard(work, wip, posted=[release_state.important_tag(work.encode("utf-8"))])
+        self.assertFalse(red)
+        self.assertEqual([line for line in said if "missing or changed" in line], [])
+
+    def test_release_guard_is_red_when_an_unposted_text_is_lost_on_wip(self):
+        work = "# Важное\n\n- неопубликованная строка\n"
+        wip = "# Важное\n"
+        red, said = self.important_guard(work, wip)
+        self.assertTrue(red)
+        self.assertTrue([line for line in said if "missing or changed" in line])
