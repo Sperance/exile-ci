@@ -699,6 +699,7 @@ jobs:
       # на этом сервере недоступна»), тест-стенд шлёт запись очереди на бой и получает отказ - отчёт, поданный с теста, теряется.
       # Проверка боевым ключом: ответ с кодом RQ_/BUG_ значит, что маршрут релея на бое есть (RQ_001 - ключ ещё не задан, его как раз
       # и ставит этот шаг; BUG_004 - ключ принят, записи №1 нет), RQ_002 - ключ отвергнут, тогда в сервер уходит `-` и бой остаётся без релея.
+      # Отказ внутри работы релея приходит успешным конвертом с полем `refusal` (`ReportRelay.work`), поэтому проверка смотрит и `errorCode`, и `refusal`.
       - name: The report relay answers this key
         id: relay
         env:
@@ -712,11 +713,11 @@ jobs:
           fi
           body=$(bash ci/retry.sh read curl -sS --max-time 20 -X POST -H "Authorization: Bearer $REPORTS_RELAY_TOKEN" -H 'Content-Type: application/json' \
             -d '{"op":"ISSUE","number":1}' "${SERVER_URL%/}/api/v1/reports-relay" || true)
-          if printf '%s' "$body" | grep -qE '"errorCode":"(RQ_002|AUTH_)'; then
+          if printf '%s' "$body" | grep -qE '"(errorCode|refusal)":"(RQ_002|AUTH_)'; then
             echo "relay=-" >> "$GITHUB_OUTPUT"
             echo "::warning::the prod server does not accept the report relay key: the test stand keeps its own report queue"
             echo "- релей отчётов: **бой не принимает ключ** — тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
-          elif printf '%s' "$body" | grep -qE '"errorCode":"(RQ_|BUG_)'; then
+          elif printf '%s' "$body" | grep -qE '"(errorCode|refusal)":"(RQ_|BUG_)'; then
             echo "relay=$REPORTS_RELAY_TOKEN" >> "$GITHUB_OUTPUT"
             echo "- релей отчётов: бой принимает ключ" >> "$GITHUB_STEP_SUMMARY"
           else
@@ -920,6 +921,7 @@ jobs:
       # Ключ релея отчётов бой может не принимать (релей живёт на бое, и боевой образ бывает старше маршрута). Проверка - настоящим ключом:
       # ответ с кодом RQ_/BUG_ значит релей живой, AUTH_/RQ_002 - ключ отвергнут. Отвергнут - в третье слово stdin уходит `-`,
       # и update.sh очищает ключ: тест ведёт свою очередь отчётов, проверки не слепнут. Сторож - job health в vps.yml.
+      # Отказ внутри работы релея приходит успешным конвертом с полем `refusal` (`ReportRelay.work`), поэтому проверка смотрит и `errorCode`, и `refusal`.
       - name: The report relay answers this key
         id: relay
         env:
@@ -933,11 +935,11 @@ jobs:
           fi
           body=$(bash ci/retry.sh read curl -sS --max-time 20 -X POST -H "Authorization: Bearer $REPORTS_RELAY_TOKEN" -H 'Content-Type: application/json' \
             -d '{"op":"ISSUE","number":1}' "${SERVER_URL%/}/api/v1/reports-relay" || true)
-          if printf '%s' "$body" | grep -qE '"errorCode":"(RQ_002|AUTH_)'; then
+          if printf '%s' "$body" | grep -qE '"(errorCode|refusal)":"(RQ_002|AUTH_)'; then
             echo "relay=-" >> "$GITHUB_OUTPUT"
             echo "::warning::the prod server does not accept the report relay key: the test stand keeps its own report queue"
             echo "- релей отчётов: **бой не принимает ключ** — тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
-          elif printf '%s' "$body" | grep -qE '"errorCode":"(RQ_|BUG_)'; then
+          elif printf '%s' "$body" | grep -qE '"(errorCode|refusal)":"(RQ_|BUG_)'; then
             echo "relay=$REPORTS_RELAY_TOKEN" >> "$GITHUB_OUTPUT"
             echo "- релей отчётов: бой принимает ключ" >> "$GITHUB_STEP_SUMMARY"
           else
