@@ -80,6 +80,14 @@ class ReleaseReportTest(unittest.TestCase):
         self.assertEqual(release_state.qualified_issue_numbers(client, server, repo, "prod"), [42, 43])
         self.assertEqual(release_state.issue_numbers(client, server, repo), [42, 43, 44, 45])
 
+    def test_server_reference_is_read_with_and_without_a_colon(self):
+        repo = "owner/client"
+        server = ["Refs owner/client#42\nReport-Queue: prod", "Refs: owner/client#45\nReport-Queue: test"]
+        self.assertEqual(release_state.qualified_issue_numbers([], server, repo, "test"), [45])
+        self.assertEqual(release_state.qualified_issue_numbers([], server, repo, "prod"), [42])
+        self.assertEqual(release_state.issue_numbers([], server, repo), [42, 45])
+        self.assertEqual(release_state.qualified_issue_numbers([], server, repo, "test", closing=True), [45])
+
     def test_historical_fix_is_selected_only_for_closure(self):
         client = ["Report-Release: #42\nIssue: #43\nReport-Queue: test"]
         self.assertEqual(release_state.qualified_issue_numbers(client, [], "owner/client", "test"), [43])

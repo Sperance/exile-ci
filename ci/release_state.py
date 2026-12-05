@@ -6,7 +6,7 @@
   check     проверки check-wip (check-wip.yml): заметки «Следующей версии» и неопубликованное «Важное» не потеряны, к вышедшему тексту
             не дописано, вайп игровой коллекции сопровождён текстом «Важного»; красное - код 1;
   preview   сводка выпуска без выпуска (Release → preview): полный markdown в --out (шифруется), счётчики в --summary;
-  issues    номера Issues, что чинит выпуск: трейлеры клиента (`Issue: #N`, прежнее «Closes #N») и сервера (`Refs <репо>#N`) с прошлого выпуска;
+  issues    номера Issues, что чинит выпуск: трейлеры клиента (`Issue: #N`, прежнее «Closes #N») и сервера (`Refs: <репо>#N`, прежнее `Refs <репо>#N`) с прошлого выпуска;
   trailer   значения трейлера в коммитах клиента и сервера с прошлого выпуска (Update-Mandatory, Bump);
   baseline  последний выкаченный коммит сервера среди предков --head (теги server-deployed/<sha>).
 Трейлеры работы в коммитах wip относительно рабочей ветки (любого из двух репозиториев): `Notes-Edit: <причина>` разрешает правку или
@@ -123,7 +123,7 @@ def issue_numbers(client, server, repo):
     for text in client:
         found.update(int(n) for n in CLOSING.findall(text))
         found.update(int(n) for n in ISSUE_TRAILER.findall(text))
-    refs = re.compile(rf"^Refs {re.escape(repo)}#(\d+)", re.MULTILINE)
+    refs = re.compile(rf"^Refs:?[ \t]+{re.escape(repo)}#(\d+)", re.MULTILINE)
     for text in server:
         found.update(int(n) for n in refs.findall(text))
     return sorted(found)
@@ -131,7 +131,7 @@ def issue_numbers(client, server, repo):
 
 def qualified_issue_numbers(client, server, repo, queue, closing=False, require_queue=False):
     found = set()
-    for texts, ref in ((client, r"Issue: #(\d+)"), (server, rf"Refs {re.escape(repo)}#(\d+)")):
+    for texts, ref in ((client, r"Issue: #(\d+)"), (server, rf"Refs:?[ \t]+{re.escape(repo)}#(\d+)")):
         trailer = rf"(?:{ref}|Report-Release: #(\d+))" if closing else ref
         pattern = re.compile(rf"^{trailer}[ \t]*$", re.MULTILINE)
         for message in texts:
