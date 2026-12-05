@@ -2,8 +2,10 @@
 """Чистка влитых черновиков пакетов wip-<id>, веток сессий claude/* и веток dependabot/* (.github/workflows/maintenance.yml, задача branches) в ExileForge, ktor-bestgame и exile-ci.
 
 Имя черновика - строго ^wip-[a-z0-9-]+$, ветки сессии - ^claude/.+$ и ^dependabot/.+$: `wip`, `main`, ветка по умолчанию и прочие рабочие ветки не трогаются никогда, в том числе с force.
+Рабочие ветки приватных репозиториев названы в ci/branches.env (CLIENT_BRANCH, SERVER_BRANCH): чистка отказывает им поимённо, а не только потому, что сегодня они совпадают с веткой по умолчанию.
 Ночной обход (DRAFTS пуст) берёт все wip-*, claude/* и dependabot/* репозитория. Без force ветка удаляется, только когда все его коммиты вошли в `wip` или в ветку по умолчанию репозитория: `git cherry <ветка> <черновик>`
 не оставляет «+» (коммит либо содержится в ветке, либо совпадает с чужим по patch-id - координатор вливает пакеты cherry-pick'ом, sha другие).
+Неизвестен ни один поток (в репозитории нет ни `wip`, ни ветки по умолчанию) - сравнивать не с чем, ветка остаётся; состояние прочитать не удалось - тоже остаётся, но это другое.
 Ветка с неприземлённой работой удаляется только по явному решению владельца: ручной запуск задачи branches с непустым списком DRAFTS и FORCE=true - решение
 назвать ветку; без этого решения ветка остаётся и попадает в сводку прогона вместе со списком неприземлённых коммитов.
 Читает голый клон веток (приватные - токеном SOURCE_TOKEN, exile-ci - GITHUB_TOKEN), удаляет Git push с точным lease на проверенный SHA:
@@ -35,6 +37,24 @@ DRAFT = re.compile(r"^wip-[a-z0-9-]+$")
 SESSION = re.compile(r"^claude/.+$")
 DEPENDABOT = re.compile(r"^dependabot/.+$")
 UPSTREAM = "wip"
+BRANCHES_ENV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "branches.env")
+
+
+def working_branches():
+    """Рабочие ветки из ci/branches.env: их чистка не трогает никогда, даже с force."""
+    names = set()
+    try:
+        text = open(BRANCHES_ENV, encoding="utf-8").read()
+    except OSError:
+        return names
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = (part.strip() for part in line.split("=", 1))
+        if key.endswith("BRANCH") and value:
+            names.add(value)
+    return names
 
 
 def read_token(repo):
@@ -162,17 +182,26 @@ def sweep(repo, wanted, force, count, kept):
         ).stdout.splitlines())
         candidates = wanted or [h for h in heads if h.startswith("wip-") or h.startswith("claude/") or h.startswith("dependabot/")]
         upstreams = [u for u in dict.fromkeys([UPSTREAM, default]) if u in heads]
+        protected = {default} | working_branches()
         for branch in candidates:
-            if not sweepable(branch) or branch == default:
+            if not sweepable(branch):
                 count["refused"] += 1
                 say(f"::warning::{name}: a name outside wip-<id>, claude/* and dependabot/* refused")
+                continue
+            if branch in protected:
+                count["refused"] += 1
+                say(f"::warning::{name}: the working branch is never deleted")
                 continue
             if branch not in heads:
                 say(f"{name}: a requested draft is already gone")
                 continue
             sha = heads[branch]
             if not force:
-                left = unlanded(directory, sha, upstreams) if upstreams else None
+                if not upstreams:
+                    count["kept"] += 1
+                    say(f"::warning::{name}: no upstream branch is known ({UPSTREAM} and the default branch are absent), the branch is kept")
+                    continue
+                left = unlanded(directory, sha, upstreams)
                 if left is None:
                     count["kept"] += 1
                     say(f"::warning::{name}: the merged state of a branch could not be read, the branch is kept")
