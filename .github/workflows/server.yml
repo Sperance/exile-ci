@@ -705,26 +705,7 @@ jobs:
         env:
           SERVER_URL: ${{ vars.SERVER_URL }}
           REPORTS_RELAY_TOKEN: ${{ secrets.REPORTS_RELAY_TOKEN }}
-        run: |
-          if [[ -z $REPORTS_RELAY_TOKEN ]]; then
-            echo "relay=-" >> "$GITHUB_OUTPUT"
-            echo "- релей отчётов: ключ не задан, тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          body=$(bash ci/retry.sh read curl -sS --max-time 20 -X POST -H "Authorization: Bearer $REPORTS_RELAY_TOKEN" -H 'Content-Type: application/json' \
-            -d '{"op":"ISSUE","number":1}' "${SERVER_URL%/}/api/v1/reports-relay" || true)
-          if printf '%s' "$body" | grep -qE '"(errorCode|refusal)":"(RQ_002|AUTH_)'; then
-            echo "relay=-" >> "$GITHUB_OUTPUT"
-            echo "::warning::the prod server does not accept the report relay key: the test stand keeps its own report queue"
-            echo "- релей отчётов: **бой не принимает ключ** — тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
-          elif printf '%s' "$body" | grep -qE '"(errorCode|refusal)":"(RQ_|BUG_)'; then
-            echo "relay=$REPORTS_RELAY_TOKEN" >> "$GITHUB_OUTPUT"
-            echo "- релей отчётов: бой принимает ключ" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "relay=-" >> "$GITHUB_OUTPUT"
-            echo "::warning::the prod server does not answer the report relay: the test stand keeps its own report queue"
-            echo "- релей отчётов: **бой не отвечает** — тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
-          fi
+        run: bash ci/report-relay.sh key
 
       - name: Update the server on the VPS
         id: deploy
@@ -927,26 +908,7 @@ jobs:
         env:
           SERVER_URL: ${{ vars.SERVER_URL }}
           REPORTS_RELAY_TOKEN: ${{ secrets.REPORTS_RELAY_TOKEN }}
-        run: |
-          if [[ -z $REPORTS_RELAY_TOKEN ]]; then
-            echo "relay=-" >> "$GITHUB_OUTPUT"
-            echo "- релей отчётов: ключ не задан, тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          body=$(bash ci/retry.sh read curl -sS --max-time 20 -X POST -H "Authorization: Bearer $REPORTS_RELAY_TOKEN" -H 'Content-Type: application/json' \
-            -d '{"op":"ISSUE","number":1}' "${SERVER_URL%/}/api/v1/reports-relay" || true)
-          if printf '%s' "$body" | grep -qE '"(errorCode|refusal)":"(RQ_002|AUTH_)'; then
-            echo "relay=-" >> "$GITHUB_OUTPUT"
-            echo "::warning::the prod server does not accept the report relay key: the test stand keeps its own report queue"
-            echo "- релей отчётов: **бой не принимает ключ** — тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
-          elif printf '%s' "$body" | grep -qE '"(errorCode|refusal)":"(RQ_|BUG_)'; then
-            echo "relay=$REPORTS_RELAY_TOKEN" >> "$GITHUB_OUTPUT"
-            echo "- релей отчётов: бой принимает ключ" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "relay=-" >> "$GITHUB_OUTPUT"
-            echo "::warning::the prod server does not answer the report relay: the test stand keeps its own report queue"
-            echo "- релей отчётов: **бой не отвечает** — тест ведёт свою очередь" >> "$GITHUB_STEP_SUMMARY"
-          fi
+        run: bash ci/report-relay.sh key
       - name: Verify approved QA refs before deployment
         if: ${{ inputs.qa_refs != '' || inputs.qa_run != '' }}
         env:

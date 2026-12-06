@@ -2,6 +2,46 @@
 set -euo pipefail
 
 ci=$(dirname "$0")
+
+key_probe() {
+    local prod=${SERVER_URL%/} body state relay=-
+    if [[ -z ${REPORTS_RELAY_TOKEN:-} ]]; then
+        state='ключ не задан, тест ведёт свою очередь'
+    else
+        body=$(bash "$ci/retry.sh" read curl -sS --max-time 20 -X POST             -H "Authorization: Bearer $REPORTS_RELAY_TOKEN" -H 'Content-Type: application/json'             -d '{"op":"ISSUE","number":1}' "$prod/api/v1/reports-relay") || body=
+        local result
+        result=$(jq -r '
+            def code: (.error.errorCode // .data.refusal // "");
+            if (code | test("^(RQ_002|AUTH_)")) then "denied"
+            elif (code | test("^(RQ_|BUG_)")) then "available"
+            elif .success == true and .error == null and
+                any(.data.issues[]?; .number == 1) then "available"
+            else "unavailable" end
+        ' <<<"$body" 2>/dev/null) || result=unavailable
+        case $result in
+            denied)
+                state='**бой не принимает ключ** — тест ведёт свою очередь'
+                echo "::warning::the prod server does not accept the report relay key"
+                ;;
+            available)
+                relay=$REPORTS_RELAY_TOKEN
+                state='бой принимает ключ'
+                ;;
+            *)
+                state='**бой не отвечает** — тест ведёт свою очередь'
+                echo "::warning::the prod server does not answer the report relay"
+                ;;
+        esac
+    fi
+    printf 'relay=%s\n' "$relay" >> "$GITHUB_OUTPUT"
+    printf -- '- релей отчётов: %s\n' "$state" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+}
+
+if [[ ${1:-} == key ]]; then
+    key_probe
+    exit
+fi
+
 prod=${1%/}
 test_url=${2%/}
 checkout=${3:-}

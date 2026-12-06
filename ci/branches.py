@@ -100,13 +100,17 @@ def delete_checked(repo, token, directory, branch, sha):
 def unlanded(directory, draft, upstreams):
     """Неприземлённые коммиты черновика: те, которых нет ни в одной из веток (содержится или совпадает по patch-id).
     `git cherry` печатает «+» для коммита, которого нет в ветке; остаток считается по пересечению ответов всех веток -
-    часть пакета могла уйти в wip, часть - в основную ветку. Ошибка git - None (состояние не прочитано)."""
+    часть пакета могла уйти в wip, часть - в основную ветку. Merge проверяется по достижимости SHA,
+    поскольку git cherry пропускает внесённые при слиянии изменения. Ошибка git - None."""
     left = None
     for upstream in upstreams:
         out = git(directory, "cherry", "-v", upstream, draft)
         if out.returncode != 0:
             return None
-        plus = {}
+        merges = git(directory, "log", "--merges", "--format=%H %s", f"{upstream}..{draft}")
+        if merges.returncode != 0:
+            return None
+        plus = dict(line.split(maxsplit=1) if " " in line else (line, "") for line in merges.stdout.splitlines())
         for line in out.stdout.splitlines():
             if line.startswith("+"):
                 parts = line.split(maxsplit=2)

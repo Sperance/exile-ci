@@ -126,3 +126,26 @@ class ReportRelayTest(unittest.TestCase):
         git("-c", "user.name=Tests", "-c", "user.email=t@example.invalid", "commit", "-qm", "modern")
         self.manifest_sha = git("rev-parse", "HEAD")
         self.assertNotEqual(self.run_probe(old, allow_legacy=True).returncode, 0)
+
+    def test_key_probe_checks_structured_success_and_refusals(self):
+        curl = self.root / "curl"
+        curl.write_text('#!/bin/sh\nprintf "%s" "$REPLY"\n')
+        output, summary = self.root / "output", self.root / "summary"
+        for reply, expected in (
+            ({"success": True, "data": {"issues": [{"number": 1}]}}, "fixture-key"),
+            ({"success": True, "data": {"refusal": "BUG_004"}}, "fixture-key"),
+            ({"success": False, "error": {"errorCode": "RQ_001"}}, "fixture-key"),
+            ({"success": False, "error": {"errorCode": "RQ_002"}}, "-"),
+            ({"success": True, "data": {"issues": [{"number": 2}]}}, "-"),
+            ({"success": True, "data": {"refusal": "AUTH_003", "issues": [{"number": 1}]}}, "-"),
+            ({"success": True, "data": {}}, "-"),
+        ):
+            with self.subTest(reply=reply):
+                output.write_text("")
+                env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", REPLY=json.dumps(reply),
+                           SERVER_URL="https://prod.example", REPORTS_RELAY_TOKEN="fixture-key",
+                           GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary))
+                result = subprocess.run(["bash", str(SCRIPT), "key"], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output.read_text(), f"relay={expected}\n")
+                self.assertNotIn("fixture-key", result.stdout + result.stderr)
