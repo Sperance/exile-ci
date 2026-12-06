@@ -110,7 +110,10 @@ def unlanded(directory, draft, upstreams):
         merges = git(directory, "log", "--merges", "--format=%H %s", f"{upstream}..{draft}")
         if merges.returncode != 0:
             return None
-        plus = dict(line.split(maxsplit=1) if " " in line else (line, "") for line in merges.stdout.splitlines())
+        plus = {}
+        for line in merges.stdout.splitlines():
+            sha, _, subject = line.partition(" ")
+            plus[sha] = subject
         for line in out.stdout.splitlines():
             if line.startswith("+"):
                 parts = line.split(maxsplit=2)

@@ -34,6 +34,8 @@ class BranchesTest(unittest.TestCase):
             tree = git("write-tree")
             draft = git("commit-tree", tree, "-p", parent, "-p", side, message="draft merge\n")
 
+            empty_subject = git("commit-tree", tree, "-p", parent, "-p", side, message="")
+            self.assertEqual(branches.unlanded(directory, empty_subject, ["main"]), {empty_subject: ""})
             self.assertEqual(branches.unlanded(directory, draft, ["main"]), {draft: "draft merge"})
             git("branch", "other-upstream", draft)
             self.assertEqual(branches.unlanded(directory, draft, ["main", "other-upstream"]), {})
