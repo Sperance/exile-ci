@@ -20,7 +20,7 @@ import sys
 
 import yaml
 
-TEST_JOBS = (("vps", "test"), ("server", "deploy-test"))
+TEST_JOBS = (("vps", "test"), ("server", "deploy-test"), ("rules", "qa"))
 TRANSFERS = {
     ("server", "test-base"): "prod-to-test",
     ("vps", "test-base"): "prod-to-test",

@@ -1,0 +1,102 @@
+name: Publish panel rules
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        options: [publish, rollback-qa, rollback-production]
+        default: publish
+      server_sha:
+        description: Server commit with the approved rules, already applicable to production
+        type: string
+      client_sha:
+        description: Client commit with the approved rules, already applicable to production
+        type: string
+      rollback_revision:
+        description: Previous snapshot SHA-256 or bundled
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: panel-rules-publication
+  cancel-in-progress: false
+
+jobs:
+  qa:
+    if: inputs.operation != 'rollback-production'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      published_at: ${{ steps.timestamp.outputs.value }}
+      revision: ${{ steps.bundle.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: timestamp
+        if: inputs.operation == 'publish'
+        run: printf 'value=%s\n' "$(date +%s%3N)" >>"$GITHUB_OUTPUT"
+      - id: bundle
+        if: inputs.operation == 'publish'
+        uses: ./.github/actions/rules-source
+        env:
+          LOG_AGE_RECIPIENT: ${{ vars.LOG_AGE_RECIPIENT }}
+        with:
+          server-sha: ${{ inputs.server_sha }}
+          client-sha: ${{ inputs.client_sha }}
+          source-token: ${{ secrets.SOURCE_TOKEN }}
+          published-at: ${{ steps.timestamp.outputs.value }}
+      - name: Activate and verify QA revision
+        env:
+          MODE: ${{ inputs.operation == 'publish' && 'publish' || 'rollback' }}
+          REVISION: ${{ steps.bundle.outputs.revision || inputs.rollback_revision }}
+          VPS_HOST: ${{ secrets.DEPLOY_HOST }}
+          VPS_HOST_KEY: ${{ vars.VPS_HOST_KEY }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY_TEST }}
+          SERVER_URL: ${{ vars.TEST_SERVER_URL }}
+          LOG_AGE_RECIPIENT: ${{ vars.LOG_AGE_RECIPIENT }}
+        run: bash ci/activate-rules.sh qa
+      - name: Encrypted output
+        if: always()
+        uses: ./.github/actions/upload-log
+        with:
+          name: panel-rules-qa
+
+  production:
+    needs: qa
+    if: ${{ !cancelled() && (inputs.operation == 'rollback-production' || (inputs.operation == 'publish' && needs.qa.result == 'success')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: bundle
+        if: inputs.operation == 'publish'
+        uses: ./.github/actions/rules-source
+        env:
+          LOG_AGE_RECIPIENT: ${{ vars.LOG_AGE_RECIPIENT }}
+        with:
+          server-sha: ${{ inputs.server_sha }}
+          client-sha: ${{ inputs.client_sha }}
+          source-token: ${{ secrets.SOURCE_TOKEN }}
+          published-at: ${{ needs.qa.outputs.published_at }}
+          expected-revision: ${{ needs.qa.outputs.revision }}
+      - name: Activate and verify production revision
+        env:
+          MODE: ${{ inputs.operation == 'publish' && 'publish' || 'rollback' }}
+          REVISION: ${{ steps.bundle.outputs.revision || inputs.rollback_revision }}
+          VPS_HOST: ${{ secrets.DEPLOY_HOST }}
+          VPS_HOST_KEY: ${{ vars.VPS_HOST_KEY }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SERVER_URL: ${{ vars.SERVER_URL }}
+          LOG_AGE_RECIPIENT: ${{ vars.LOG_AGE_RECIPIENT }}
+        run: bash ci/activate-rules.sh production
+      - name: Encrypted output
+        if: always()
+        uses: ./.github/actions/upload-log
+        with:
+          name: panel-rules-production

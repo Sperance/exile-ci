@@ -1,0 +1,63 @@
+name: Build panel rules snapshot
+description: Build a private snapshot from two exact source commits
+inputs:
+  server-sha:
+    required: true
+    description: Server commit
+  client-sha:
+    required: true
+    description: Client commit
+  source-token:
+    required: true
+    description: Read-only access to the private source repositories
+  published-at:
+    required: true
+    description: Snapshot publication timestamp in Unix milliseconds
+  expected-revision:
+    required: false
+    description: SHA-256 already verified on QA
+outputs:
+  revision:
+    description: Snapshot SHA-256
+    value: ${{ steps.bundle.outputs.revision }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        SERVER_SHA: ${{ inputs.server-sha }}
+        CLIENT_SHA: ${{ inputs.client-sha }}
+      run: |
+        [[ $SERVER_SHA =~ ^[0-9a-f]{40}$ && $CLIENT_SHA =~ ^[0-9a-f]{40}$ ]] || { echo 'Use full source commit SHAs.'; exit 1; }
+
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: Sperance/ktor-bestgame
+        token: ${{ inputs.source-token }}
+        ref: ${{ inputs.server-sha }}
+        path: private/server
+        fetch-depth: 0
+        persist-credentials: false
+
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: Sperance/ExileForge
+        token: ${{ inputs.source-token }}
+        ref: ${{ inputs.client-sha }}
+        path: private/client
+        fetch-depth: 0
+        persist-credentials: false
+
+    - id: bundle
+      shell: bash
+      env:
+        SERVER_SHA: ${{ inputs.server-sha }}
+        CLIENT_SHA: ${{ inputs.client-sha }}
+        PUBLISHED_AT: ${{ inputs.published-at }}
+        EXPECTED_REVISION: ${{ inputs.expected-revision }}
+      run: |
+        set -euo pipefail
+        bash ci/quiet.sh rules-build bash -c 'python3 -I ci/rules-snapshot.py private/server "$1" private/client "$2" "$3/rules.json" --published-at "$4" >"$3/rules-revision"' _ "$SERVER_SHA" "$CLIENT_SHA" "$RUNNER_TEMP" "$PUBLISHED_AT"
+        revision=$(cat "$RUNNER_TEMP/rules-revision")
+        [[ $revision =~ ^[0-9a-f]{64}$ && ( -z $EXPECTED_REVISION || $revision == "$EXPECTED_REVISION" ) ]]
+        printf 'revision=%s\n' "$revision" >>"$GITHUB_OUTPUT"
