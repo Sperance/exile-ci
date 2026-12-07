@@ -17,6 +17,7 @@ StaffNote
 ModerationEntry
 RedemptionCodes
 Serial
+IssuedPlayerCode
 IdempotentReply
 RouteTiming
 BackupLock
