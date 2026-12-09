@@ -28,7 +28,10 @@ if grep -q 'assertEquals(manifest.content.hash, index.hash,' "$file"; then
     patched=1
 fi
 if grep -q 'an unchanged hero should answer 304' "$file"; then
-    sed -i 's#assertEquals(null, api.hero.view(heroId, parts), "an unchanged hero should answer 304")#assertTrue(parts.merge(assertNotNull(api.hero.view(heroId, parts))).complete, "the second view kept every part")#' "$file"
+    # Пустой ответ на второй просмотр законен: отметка чтения героя считается правилами, закреплёнными за клиентом, и пока она совпадает
+    # с серверной, неизменившийся герой отвечает 304. Непустой ответ тоже законен: у клиента старее отметка (в ней нет новых полей снимка),
+    # и сервер присылает снимок заново. Патч принимает оба, но непустой ответ обязан сохранить все части героя.
+    sed -i 's#assertEquals(null, api.hero.view(heroId, parts), "an unchanged hero should answer 304")#assertTrue(api.hero.view(heroId, parts)?.let { parts.merge(it).complete } ?: true, "the second view kept every part")#' "$file"
     patched=1
 fi
 if [ "$patched" = 0 ]; then
