@@ -15,6 +15,21 @@ import release_state
 import report_queue
 
 
+class UpdatePolicyTest(unittest.TestCase):
+    def test_optional_release_is_scoped_to_the_reviewed_client_and_version(self):
+        previous = ["Update-Mandatory: yes"] * 2
+        reviewed = ["Update-Optional-For: 0.27.0"] + previous
+        check = release_state.update_required
+        self.assertFalse(check(reviewed, [], "0.27.0"))
+        self.assertFalse(check([], [], "0.27.0"))
+        self.assertTrue(check(previous, [], "0.27.0"))
+        self.assertTrue(check(reviewed, [], "0.26.3"))
+        self.assertTrue(check(reviewed, [], "0.27.1"))
+        self.assertTrue(check(reviewed, previous, "0.27.0"))
+        self.assertTrue(check(["new head"] + reviewed, [], "0.27.0"))
+        self.assertTrue(check(reviewed + previous, [], "0.27.0"))
+
+
 class ReleaseReportTest(unittest.TestCase):
     def test_queue_accepts_an_empty_page_with_default_fields_omitted(self):
         empty = SimpleNamespace(body=b'{"success":true,"data":{}}')

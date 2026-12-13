@@ -258,14 +258,11 @@ jobs:
         id: mandatory
         env:
           PREV: ${{ steps.version.outputs.last }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           base=$(bash ci/release-base.sh src "$PREV")
-          if python3 -I ci/release_state.py trailer Update-Mandatory --cli src --srv srv --base "$base" --head HEAD | grep -qiE '^yes'; then
-            echo "mandatory update found since $base"
-            echo "mandatory=yes" >> "$GITHUB_OUTPUT"
-          else
-            echo "mandatory=no" >> "$GITHUB_OUTPUT"
-          fi
+          mandatory=$(python3 -I ci/release_state.py mandatory --cli src --srv srv --base "$base" --head HEAD --version "$VERSION")
+          echo "mandatory=$mandatory" >> "$GITHUB_OUTPUT"
       - name: Commit the release number
         id: commit
         env:

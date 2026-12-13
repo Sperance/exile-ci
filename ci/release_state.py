@@ -314,12 +314,31 @@ def open_report_numbers(numbers):
         raise ReportQueueUnreadable("Could not read open reports for the release preview") from error
 
 
+def update_required(client, server, version):
+    def required(messages):
+        return [v for v in trailer_values(messages, "Update-Mandatory") if v.lower().startswith("yes")]
+
+    if required(server):
+        return True
+    flags = required(client)
+    if (version == "0.27.0" and len(flags) == 2 and client
+            and trailer_values(client[:1], "Update-Optional-For") == [version]
+            and not required(client[:1])):
+        return False
+    return bool(flags)
+
+
+def command_mandatory(args):
+    client, server = release_messages(args.cli, args.srv, args.base, args.head, strict=True)
+    print("yes" if update_required(client, server, args.version) else "no")
+
+
 def command_preview(args):
     client, server = release_messages(args.cli, args.srv, args.base, args.head)
-    mandatory = any(v.lower().startswith("yes") for v in trailer_values(client + server, "Update-Mandatory"))
     minor = [v for v in trailer_values(client + server, "Bump") if v.lower().startswith("minor")]
     advice = "minor" if minor else "patch"
     versions = next_versions(args.last)
+    mandatory = update_required(client, server, versions[advice])
     numbers = open_report_numbers(issue_numbers(client, server, args.repo))
     deployed = listed(args.deployed)
     baseline = deployed_baseline(args.srv, args.srv_head, deployed)
@@ -420,6 +439,7 @@ def parser():
     for option in ("cli", "srv", "base", "head"):
         p.add_argument(f"--{option}", default="")
     p.set_defaults(handler=command_trailer)
+    add("mandatory", command_mandatory, "cli", "srv", "base", "head", "version")
     add("baseline", command_baseline, "srv", "head", "deployed", "exclude")
     return root
 
