@@ -10,6 +10,7 @@
 server/resolve* => ci-only: выбор коммита и режима прогона, читает commit status check-wip
 server/checks => precheck:server:format,comment-style-compile-content,snapshots,rules-version,js,tests
 server/checks/One rules version per release => precheck:server:rules-version
+server/checks/Prepare the panel engine for contract tests => precheck:server:js
 server/checks/Content and contract checks => precheck:server:format,comment-style-compile-content,snapshots,js,tests
 server/*/Disk after build => ci-only: замер свободного места после серверной сборки на раннере
 server/panel => ci-only: job панели целиком (Playwright, Chromium, образ) остаётся в CI

@@ -242,7 +242,20 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 ci/rules-step.py server
+      - name: Prepare the panel engine for contract tests
+        env:
+          GRADLE_OPTS: -Dorg.gradle.configuration-cache=false
+        working-directory: server
+        run: |
+          # Retry only bundle preparation, never a failing test suite.
+          if ! bash ../ci/quiet.sh checks-bundle bash scripts/check.sh bundle; then
+            bash gradlew --stop >/dev/null 2>&1 || true
+            rm -rf "$HOME/.gradle/.tmp" "$HOME/.gradle/caches/modules-2"/metadata-*
+            bash ../ci/quiet.sh checks-bundle-retry bash scripts/check.sh bundle
+          fi
       - name: Content and contract checks
+        env:
+          GRADLE_OPTS: -Dorg.gradle.configuration-cache=false
         working-directory: server
         run: bash ../ci/quiet.sh checks bash scripts/check.sh all
       - name: Disk after build

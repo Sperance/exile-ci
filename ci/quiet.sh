@@ -18,6 +18,16 @@ start=$(date +%s)
 code=$?
 echo "$name: exit $code in $(($(date +%s) - start))s"
 if ((code != 0)); then
+    # Only fixed categories are public. Never print a line from the private build.
+    case "$name" in
+        checks|checks-bundle|checks-bundle-retry)
+            if grep -qF 'Problems writing to Binary store' "$log"; then echo 'Gradle binary store failure'
+            elif grep -Eq 'Could not resolve|Could not (GET|HEAD|download)|was not found in any of the following sources' "$log"; then echo 'Dependency resolution failed'
+            elif grep -qF 'Gradle build daemon disappeared' "$log"; then echo 'Gradle daemon unavailable'
+            elif grep -qF 'No space left on device' "$log"; then echo 'Insufficient disk space'
+            elif grep -qF 'There were failing tests' "$log"; then echo 'Test failure'
+            fi ;;
+    esac
     encrypted=0
     encrypt log "$log" "$GITHUB_WORKSPACE/logs/$name.log.enc" || encrypted=$?
     if ((encrypted == 0)); then
