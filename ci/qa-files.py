@@ -46,6 +46,15 @@ def release_parts(tag):
     return tuple(int(part) for part in found.groups())
 
 
+def minor_behind(tag, manifest):
+    major, minor, _ = release_parts(tag)
+    with open(manifest, encoding="utf-8") as source:
+        last = TEST_NAME.fullmatch(json.load(source)["versionName"])
+    if not last:
+        update_info.fail("invalid QA version in update.json")
+    return (int(last[1]), int(last[2])) < (major, minor)
+
+
 def test_name(tag, previous):
     major, minor, patch = release_parts(tag)
     last = TEST_NAME.match(previous if previous != "-" else "")
@@ -130,6 +139,8 @@ def main():
     command, args = sys.argv[1], sys.argv[2:]
     if command == "version" and len(args) in (5, 6):
         version(*args[:5], args[5] if len(args) == 6 else "/dev/stdout")
+    elif command == "minor-behind" and len(args) == 2:
+        print(str(minor_behind(*args)).lower())
     elif command == "plan" and len(args) == 4:
         plan(*args)
     elif command == "release" and len(args) in (4, 5, 6, 7, 8):

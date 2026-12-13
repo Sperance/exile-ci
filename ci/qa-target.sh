@@ -43,6 +43,12 @@ confirm() {
 
 operation=$1
 case $operation in
+    minor-behind)
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+        netcall read gh release download qa-latest -R "$GITHUB_REPOSITORY" -p update.json -O "$work/update.json" --clobber
+        python3 -I "$here/qa-files.py" minor-behind "$2" "$work/update.json"
+        ;;
     confirm)
         work=$(mktemp -d)
         trap 'rm -rf "$work"' EXIT
@@ -75,13 +81,24 @@ case $operation in
         clone=$2 client=$3 server=$4 mode=$5 out=$6
         work=$(mktemp -d)
         trap 'rm -rf "$work"' EXIT
-        if tag=$(confirm "$client" "$server" "$work"); then
+        catchup=false
+        if [[ $mode == push && ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]]; then
+            subject=$(git -C "$clone" log -1 --format=%s "$client")
+            if [[ $subject =~ ^feat:\ release\ ([0-9]+\.[0-9]+\.0)$ ]]; then
+                release="v${BASH_REMATCH[1]}"
+                published=$(netcall read gh release view "$release" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+                if [[ $published == false ]]; then
+                    catchup=$(bash "$here/qa-target.sh" minor-behind "$release")
+                fi
+            fi
+        fi
+        if [[ $catchup != true ]] && tag=$(confirm "$client" "$server" "$work"); then
             printf 'build=false\nstate=already-live\nreason=The exact pair and published APK (%s) were verified.\n' "$tag" >> "$out"
             exit 0
         fi
         tags=$(qa_tags "$GITHUB_REPOSITORY")
         # A working-branch push may reuse a deployed build after documents-only changes.
-        if [[ $mode == push ]]; then
+        if [[ $mode == push && $catchup != true ]]; then
             latest=$(tail -n 1 <<< "$tags")
             previous=
             if [[ -n $latest ]]; then

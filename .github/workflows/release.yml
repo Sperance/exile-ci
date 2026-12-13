@@ -285,6 +285,17 @@ jobs:
         run: |
           echo "starting: release of ${{ steps.version.outputs.version }} at $SHA"
           bash ci/dispatch-wait.sh client.yml main -f mode=release -f sha="$SHA" -f force_breaking="$FORCE" -f skip_test="$SKIP_TEST"
+      - name: Follow the published minor version on QA
+        if: inputs.bump == 'minor'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          SHA: ${{ steps.commit.outputs.sha }}
+        run: |
+          behind=$(bash ci/qa-target.sh minor-behind "v$VERSION")
+          if [[ $behind == true ]]; then
+            bash ci/dispatch-wait.sh client.yml main -f mode=push -f sha="$SHA"
+          fi
       - name: Encrypted log
         if: failure()
         uses: ./.github/actions/upload-log
