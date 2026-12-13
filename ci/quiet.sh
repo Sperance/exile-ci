@@ -20,6 +20,7 @@ echo "$name: exit $code in $(($(date +%s) - start))s"
 if ((code != 0)); then
     # Only fixed categories are public. Never print a line from the private build.
     case "$name" in
+        ui) python3 -I "$(dirname "$0")/ui-failure.py" "$log" || true ;;
         checks|checks-bundle|checks-bundle-retry)
             if grep -qF 'Problems writing to Binary store' "$log"; then echo 'Gradle binary store failure'
             elif grep -Eq 'Could not resolve|Could not (GET|HEAD|download)|was not found in any of the following sources' "$log"; then echo 'Dependency resolution failed'
