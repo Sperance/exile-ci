@@ -11,9 +11,14 @@ if [ ! -f "$file" ]; then
     exit 0
 fi
 patched=0
-if grep -q 'assertEquals(API_REVISION, manifest.revision)' "$file"; then
-    sed -i 's/assertEquals(API_REVISION, manifest.revision)/assertTrue(manifest.revision >= API_REVISION, "the server revision is below the client")/' "$file"
+revision='assertEquals\(API_REVISION, (manifest|[[:alnum:]_]+\.[[:alnum:]_]+\.[[:alnum:]_]+\([[:alnum:]_]+ = true\))\.revision\)'
+if grep -Eq "$revision" "$file"; then
+    sed -i -E "s#$revision#assertTrue(\\1.revision >= API_REVISION, \"the server revision is below the client\")#g" "$file"
     patched=1
+fi
+if grep -Eq 'assertEquals\([[:space:]]*API_REVISION[[:space:]]*,' "$file"; then
+    echo "::error::unhandled API revision assertion in the oldest client contract"
+    exit 1
 fi
 if grep -q 'manifest.requireWorkbench()' "$file"; then
     sed -i 's/manifest.requireWorkbench()/Unit/' "$file"
