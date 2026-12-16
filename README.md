@@ -21,3 +21,7 @@ CI и выкладка игры ExileForge. Код клиента и серве�
 Анонс в «Обновлениях» и связанное «Важное» выходят после подтверждённого деплоя, статуса `ACTIVE` или `PUBLISHED` той же версии в RuStore и появления выпуска в публичной истории сайта. В модерации анонс ждёт в очереди `Maintenance → store-status`. Ручной запуск проверяет те же условия.
 
 Перед переключением очереди Telegram дождитесь завершения старых задач, которые ещё могут отправить анонс. Продвигайте регистрацию версии, Maintenance и Telegram вместе. Старый запуск без явного режима пропускается. Автоматическая отправка доступна версиям с `telegram-announcement.json` в опубликованном выпуске. Workflow редактирует сообщение после сверки сохранённого подтверждения версии, сообщения и темы. Если привязка потерялась, исправьте существующий пост вручную в Telegram после подтверждения публикации.
+
+### QA after a minor release
+
+After a successful minor release, compare the published QA manifest with the new major and minor version. If QA is behind, run the normal client push workflow for the release commit. Recheck the manifest before reusing an unchanged build. Use the existing QA allocator, signing and test deployment checks. A patch release does not trigger this follow-up.

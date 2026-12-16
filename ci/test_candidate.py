@@ -57,6 +57,8 @@ case $* in
         echo 'empty reply' >&2; exit 1 ;;
     *'release list '*) echo "${STAND_TAG:-v1.0.0}" ;;
     *"release download $STAND_TAG "*) cp "$QA_STAND" "${@: -2:1}" ;;
+    *'release download qa-latest '*)
+        if [[ $* == *"--clobber"* ]]; then cp "$QA_MANIFEST" "${@: -2:1}"; else cat "$QA_MANIFEST"; fi ;;
     *'release download qa-62 '*) cp "$QA_MANIFEST" "${@: -2:1}" ;;
     *exile-ci/releases/tags/qa-62*) printf '%s\\n' "$QA_DIGEST" ;;
     *releases*) printf '%s\\n' qa-60 qa-61 ;;
@@ -137,6 +139,17 @@ exec "$REAL_GIT" "${args[@]}"
         rejected = self.run_script("candidate.sh", "working-server", draft)
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn("outside the default working branch", rejected.stderr)
+
+    def test_minor_catchup_only_when_qa_is_behind(self):
+        manifest = self.directory / "qa-manifest.json"
+        self.env["QA_MANIFEST"] = str(manifest)
+        for name, expected in (("0.26.90_test", "true"), ("0.27.1_test", "false"), ("0.28.1_test", "false")):
+            manifest.write_text(json.dumps({"versionName": name}), encoding="utf-8")
+            result = self.run_script("qa-target.sh", "minor-behind", "v0.27.0")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), expected)
+        manifest.write_text("{}", encoding="utf-8")
+        self.assertNotEqual(self.run_script("qa-target.sh", "minor-behind", "v0.27.0").returncode, 0)
 
     def test_an_occupied_number_never_counts_as_existing_qa(self):
         used = self.run_script("qa-target.sh", "available", "qa-61")
