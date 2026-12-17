@@ -4,7 +4,7 @@ set -euo pipefail
 ci=$(dirname "$0")
 
 key_probe() {
-    local prod=${SERVER_URL%/} body state relay=-
+    local prod=${SERVER_URL%/} body state mode=local
     if [[ -z ${REPORTS_RELAY_TOKEN:-} ]]; then
         state='ключ не задан, тест ведёт свою очередь'
     else
@@ -24,7 +24,7 @@ key_probe() {
                 echo "::warning::the prod server does not accept the report relay key"
                 ;;
             available)
-                relay=$REPORTS_RELAY_TOKEN
+                mode=shared
                 state='бой принимает ключ'
                 ;;
             *)
@@ -33,7 +33,7 @@ key_probe() {
                 ;;
         esac
     fi
-    printf 'relay=%s\n' "$relay" >> "$GITHUB_OUTPUT"
+    printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
     printf -- '- релей отчётов: %s\n' "$state" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 }
 
@@ -42,15 +42,6 @@ if [[ ${1:-} == key ]]; then
     exit
 fi
 
-prod=${1%/}
-test_url=${2%/}
-checkout=${3:-}
-actor=000000000000000000000000
-origin='^https://[[:alnum:].-]+(:[0-9]+)?$'
-if [[ ! $prod =~ $origin || ! $test_url =~ $origin || ${prod,,} == "${test_url,,}" ]]; then
-    echo "::error::Two different HTTPS report stand origins are required"
-    exit 1
-fi
 if [[ -z ${REPORTS_RELAY_TOKEN:-} || $REPORTS_RELAY_TOKEN == - ]]; then
     echo "::error::Report relay key is missing"
     exit 1
@@ -64,6 +55,60 @@ request() {
         --data "$2" "$1/api/v1/reports-relay"
 }
 
+origin='^https://[[:alnum:].-]+(:[0-9]+)?$'
+changed='{"op":"CHANGED","label":"test","since":"2999-01-01T00:00:00Z"}'
+
+relay_state() {
+    local status
+    status=$(request "$1" "$changed") || return 1
+    case "$status" in
+        200)
+            jq -se 'length == 1 and (.[0] | .success == true and .error == null and (.data | type == "object") and
+                (.data.refusal // "") == "" and (.data.issues // []) == [])' "$reply" >/dev/null 2>&1 || return 1
+            echo shared
+            ;;
+        403|401)
+            local code=RQ_001
+            if [[ $status == 401 ]]; then code=RQ_002; fi
+            jq -se --arg code "$code" 'length == 1 and (.[0] | .success == false and .error.errorCode == $code)' "$reply" >/dev/null 2>&1 || return 1
+            if [[ $status == 403 ]]; then echo off; else echo denied; fi
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+if [[ ${1:-} == qa-key ]]; then
+    prod=${SERVER_URL%/}
+    [[ $prod =~ $origin ]] || { echo "::error::Invalid report origin"; exit 1; }
+    state=$(relay_state "$prod") || { echo "::error::Inconclusive report relay probe. QA deployment stopped."; exit 1; }
+    if [[ $state == shared ]]; then
+        echo 'mode=shared' >> "$GITHUB_OUTPUT"
+    else
+        echo "::warning::Production report relay $state. QA will use its local queue."
+        echo 'mode=local' >> "$GITHUB_OUTPUT"
+    fi
+    exit 0
+fi
+
+prod=${1%/}
+test_url=${2%/}
+checkout=${3:-}
+actor=000000000000000000000000
+if [[ ! $prod =~ $origin || ! $test_url =~ $origin || ${prod,,} == "${test_url,,}" ]]; then
+    echo "::error::Two different HTTPS report stand origins are required"
+    exit 1
+fi
+if [[ ${RELAY_MODE-shared} == local ]]; then
+    REPORTS_RELAY_TOKEN=verify-local-queue
+    if [[ $(relay_state "$test_url") != off ]]; then
+        echo "::error::Local QA report queue could not be confirmed"
+        exit 1
+    fi
+    echo "Local QA report queue confirmed."
+    exit 0
+fi
+[[ ${RELAY_MODE-shared} == shared ]] || { echo "::error::Unknown relay mode"; exit 1; }
+
 legacy_prod() {
     local manifest sha wire moderation status
     [[ -n $checkout ]] || return 1
@@ -74,7 +119,7 @@ legacy_prod() {
     local files
     files=$(git -C "$checkout" ls-tree -r --name-only "$sha" -- "$wire" "$moderation") || return 1
     [[ $files == "$wire" ]] || return 1
-    status=$(request "$prod" '{"op":"CHANGED","label":"test","since":"2999-01-01T00:00:00Z"}') || return 1
+    status=$(request "$prod" "$changed") || return 1
     [[ $status == 200 ]] && jq -e '.success == true and .error == null and (.data | type == "object") and (.data.refusal // "") == ""' "$reply" >/dev/null
 }
 

@@ -17,7 +17,10 @@ if args[-1].endswith("/static/index.json"):
 payload = json.loads(args[args.index("--data") + 1])
 stand = "test" if args[-1].startswith("https://test.example/") else "prod"
 role = payload.get("moderation", {}).get("role", payload["op"])
-assert "Authorization: Bearer fixture-key" in args
+key = "verify-local-queue" if os.environ.get("RELAY_MODE") == "local" else "fixture-key"
+assert "Authorization: Bearer " + key in args
+if role == "CHANGED":
+    assert payload == {"op": "CHANGED", "label": "test", "since": "2999-01-01T00:00:00Z"}
 shared = payload.get("moderation", {}).get("checkQueue") is True
 if shared:
     assert set(payload["moderation"]) == {"actor", "role", "checkQueue"}
@@ -34,7 +37,9 @@ if shared:
 with open(os.environ["CALLS"], "a") as out:
     print(stand, role, file=out)
 status, body = json.loads(os.environ["REPLIES"]).get(stand + "/" + role, [200, {"success": True, "data": data}])
-Path(args[args.index("-o") + 1]).write_text(json.dumps(body))
+if status == 0:
+    sys.exit(28)
+Path(args[args.index("-o") + 1]).write_text(body if isinstance(body, str) else json.dumps(body))
 print(status, end="")
 """
 
@@ -52,12 +57,15 @@ class ReportRelayTest(unittest.TestCase):
         self.checkout = self.root / "server"
         self.manifest_sha = ""
 
-    def run_probe(self, replies=None, allow_legacy=False, token="fixture-key"):
+    def run_probe(self, replies=None, allow_legacy=False, token="fixture-key", mode="shared", key=False):
         self.calls.write_text("")
         command = ["bash", str(SCRIPT), "https://prod.example", "https://test.example"]
-        if allow_legacy:
+        if key:
+            command = ["bash", str(SCRIPT), "qa-key"]
+        elif allow_legacy:
             command.append(str(self.checkout))
         env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", REPORTS_RELAY_TOKEN=token,
+                   SERVER_URL="https://prod.example", GITHUB_OUTPUT=str(self.root / "output"), RELAY_MODE=mode,
                    CALLS=str(self.calls), REPLIES=json.dumps(replies or {}), MANIFEST_SHA=self.manifest_sha)
         return subprocess.run(command, env=env, capture_output=True, text=True)
 
@@ -127,18 +135,52 @@ class ReportRelayTest(unittest.TestCase):
         self.manifest_sha = git("rev-parse", "HEAD")
         self.assertNotEqual(self.run_probe(old, allow_legacy=True).returncode, 0)
 
+    def test_qa_probe_requires_an_authenticated_read_or_a_known_refusal(self):
+        output = self.root / "output"
+        for status, body, mode in (
+            (200, {"success": True, "data": {}}, "shared"),
+            (200, {"success": True, "data": {"issues": []}}, "shared"),
+            (403, {"success": False, "error": {"errorCode": "RQ_001"}}, "local"),
+            (401, {"success": False, "error": {"errorCode": "RQ_002"}}, "local"),
+            (403, {"success": False, "error": {"errorCode": "RQ_002"}}, None),
+            (200, {"success": True, "data": {"refusal": "BUG_004"}}, None),
+            (200, {"success": True, "data": {"issues": ["private"]}}, None),
+            (200, {"success": True}, None),
+            (200, "private malformed response", None),
+            (503, {"success": True, "data": {}}, None),
+            (0, None, None),
+        ):
+            with self.subTest(status=status, body=body):
+                output.write_text("")
+                result = self.run_probe({"prod/CHANGED": [status, body]}, key=True)
+                self.assertEqual(result.returncode == 0, mode is not None, result.stderr)
+                self.assertEqual(output.read_text(), f"mode={mode}\n" if mode else "")
+                self.assertNotIn("fixture-key", result.stdout + result.stderr)
+                self.assertNotIn("private", result.stdout + result.stderr)
+        self.assertNotEqual(self.run_probe(key=True, token="").returncode, 0)
+        self.assertEqual(self.calls.read_text(), "")
+
+    def test_qa_local_mode_requires_explicitly_disabled_test_relay(self):
+        disabled = [403, {"success": False, "error": {"errorCode": "RQ_001"}}]
+        refused = [401, {"success": False, "error": {"errorCode": "RQ_002"}}]
+        self.assertEqual(self.run_probe({"test/CHANGED": disabled}, mode="local").returncode, 0)
+        self.assertEqual(self.calls.read_text(), "test CHANGED\n")
+        self.assertNotEqual(self.run_probe({"test/CHANGED": refused}, mode="local").returncode, 0)
+        self.assertNotEqual(self.run_probe(mode="local").returncode, 0)
+        self.assertNotEqual(self.run_probe(mode="").returncode, 0)
+
     def test_key_probe_checks_structured_success_and_refusals(self):
         curl = self.root / "curl"
         curl.write_text('#!/bin/sh\nprintf "%s" "$REPLY"\n')
         output, summary = self.root / "output", self.root / "summary"
         for reply, expected in (
-            ({"success": True, "data": {"issues": [{"number": 1}]}}, "fixture-key"),
-            ({"success": True, "data": {"refusal": "BUG_004"}}, "fixture-key"),
-            ({"success": False, "error": {"errorCode": "RQ_001"}}, "fixture-key"),
-            ({"success": False, "error": {"errorCode": "RQ_002"}}, "-"),
-            ({"success": True, "data": {"issues": [{"number": 2}]}}, "-"),
-            ({"success": True, "data": {"refusal": "AUTH_003", "issues": [{"number": 1}]}}, "-"),
-            ({"success": True, "data": {}}, "-"),
+            ({"success": True, "data": {"issues": [{"number": 1}]}}, "shared"),
+            ({"success": True, "data": {"refusal": "BUG_004"}}, "shared"),
+            ({"success": False, "error": {"errorCode": "RQ_001"}}, "shared"),
+            ({"success": False, "error": {"errorCode": "RQ_002"}}, "local"),
+            ({"success": True, "data": {"issues": [{"number": 2}]}}, "local"),
+            ({"success": True, "data": {"refusal": "AUTH_003", "issues": [{"number": 1}]}}, "local"),
+            ({"success": True, "data": {}}, "local"),
         ):
             with self.subTest(reply=reply):
                 output.write_text("")
@@ -147,5 +189,5 @@ class ReportRelayTest(unittest.TestCase):
                            GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary))
                 result = subprocess.run(["bash", str(SCRIPT), "key"], env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(output.read_text(), f"relay={expected}\n")
-                self.assertNotIn("fixture-key", result.stdout + result.stderr)
+                self.assertEqual(output.read_text(), f"mode={expected}\n")
+                self.assertNotIn("fixture-key", result.stdout + result.stderr + summary.read_text())
