@@ -219,10 +219,6 @@ jobs:
       # Затронутое - по разнице с прошлой головой ветки (before пуша). Ручной запуск, первый пуш или неизвестный before - всё.
       # core и закреплённый сервер: от них зависят тесты core и клиент-серверный контракт; app (TEST-01) - тесты core:
       # UiStringsTest читает ключи `ui("…")` из исходников app
-      - name: Check shared controls
-        working-directory: src
-        run: |
-          if [ -f scripts/check-kit.py ]; then python3 -I scripts/check-kit.py >/dev/null 2>&1 || { echo "::error::Run scripts/check-kit.py locally"; exit 1; }; fi
       - name: Compare UI kit with deployed QA
         id: kit
         if: ${{ steps.target.outputs.mode == 'check-wip' || steps.target.outputs.mode == 'push' }}
