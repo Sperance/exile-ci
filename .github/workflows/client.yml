@@ -170,9 +170,7 @@ jobs:
       trusted: ${{ steps.green.outputs.trusted }}
       release: ${{ steps.release.outputs.pending }}
       shots: ${{ steps.target.outputs.mode == 'shots' }}
-      # R8-сборки и эмулятор: только выпуск и снимки (решение владельца: пуш и check-wip их не ждут - тестовый APK собирается без них; ошибка R8
-      # всплывёт в qa-apk, он тоже R8)
-      ui: ${{ (steps.target.outputs.mode == 'release' || steps.target.outputs.mode == 'shots') && steps.green.outputs.skip_ui != 'true' }}
+      ui: ${{ steps.kit.outputs.kit == 'true' || ((steps.target.outputs.mode == 'release' || steps.target.outputs.mode == 'shots') && steps.green.outputs.skip_ui != 'true') }}
       stores: ${{ steps.release.outputs.stores }}
       cache: ${{ steps.target.outputs.mode == 'cache' }}
       qa: ${{ steps.qa.outputs.build }}
@@ -221,6 +219,18 @@ jobs:
       # Затронутое - по разнице с прошлой головой ветки (before пуша). Ручной запуск, первый пуш или неизвестный before - всё.
       # core и закреплённый сервер: от них зависят тесты core и клиент-серверный контракт; app (TEST-01) - тесты core:
       # UiStringsTest читает ключи `ui("…")` из исходников app
+      - name: Check shared controls
+        working-directory: src
+        run: |
+          if [ -f scripts/check-kit.py ]; then python3 -I scripts/check-kit.py >/dev/null 2>&1 || { echo "::error::Run scripts/check-kit.py locally"; exit 1; }; fi
+      - name: Compare UI kit with deployed QA
+        id: kit
+        if: ${{ steps.target.outputs.mode == 'check-wip' || steps.target.outputs.mode == 'push' }}
+        working-directory: src
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: bash ../ci/kit-changed.sh "$SHA"
       - name: Changed parts
         id: diff
         working-directory: src
@@ -512,8 +522,10 @@ jobs:
         run: |
           . ../ci/build-tasks.env
           test_task=${PREFIX}_TEST_TASK flags=${PREFIX}_FLAGS
+          tasks=("${!test_task}")
+          if [[ "$PREFIX" == UI && -d app/src/testUiTest ]]; then tasks+=(:app:testDirectUiTestUnitTest); fi
           # shellcheck disable=SC2086
-          bash ../ci/quiet.sh "$NAME-test" bash gradlew "${!test_task}" ${!flags}
+          bash ../ci/quiet.sh "$NAME-test" bash gradlew "${tasks[@]}" ${!flags}
       - name: Stage UI test APKs
         if: ${{ matrix.stage }}
         working-directory: src
@@ -1273,8 +1285,8 @@ jobs:
   # выкат делает режим test-wip того же прогона (job test check-wip.yml) после зелёных серверных и клиентских ворот и сторожей - он берёт
   # артефакт exile-forge-qa этого прогона.
   qa-release:
-    needs: [ changes, qa-sign, core, app-fast, app, client-server ]
-    if: ${{ !cancelled() && needs.changes.outputs.qa == 'true' && needs.changes.outputs.mode != 'check-wip' && (needs.qa-sign.result == 'success' || needs.changes.outputs.mode == 'test-wip') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    needs: [ changes, qa-sign, core, app-fast, app, client-server, emulator ]
+    if: ${{ !cancelled() && needs.changes.outputs.qa == 'true' && needs.changes.outputs.mode != 'check-wip' && (needs.changes.outputs.ui != 'true' || needs.emulator.result == 'success') && (needs.qa-sign.result == 'success' || needs.changes.outputs.mode == 'test-wip') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-24.04
     # Включает ожидание deploy-test сервера: образ до 12 мин, выкат 25, публикация qa-publish 15 и test-base 15
     timeout-minutes: 90
