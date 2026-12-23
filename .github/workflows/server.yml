@@ -232,7 +232,7 @@ jobs:
           java: '21'
           cache-writer: 'true'
       # Тесты чистой логики редактора формул панели идут на Node (scripts/check.sh js)
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       # Одна версия правил за выпуск: накопленные работы не поднимают RULES_VERSION дважды до выпуска (ci/rules-step.py). В режиме check-wip
