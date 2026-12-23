@@ -14,7 +14,7 @@ runs:
         path: |
           server/build/panel-check/node_modules
           ~/.cache/ms-playwright
-        key: playwright-1.55.0-ubuntu-24.04
+        key: playwright-1.66.1-ubuntu-24.04
     - name: Playwright and Chromium
       shell: bash
       working-directory: server
@@ -24,7 +24,7 @@ runs:
         dir=build/panel-check
         if [ "$CACHE_HIT" != true ]; then
           mkdir -p "$dir"
-          bash ../ci/retry.sh read npm install --no-save --no-audit --no-fund --prefix "$dir" playwright@1.55.0
+          bash ../ci/retry.sh read npm install --no-save --no-audit --no-fund --prefix "$dir" playwright@1.66.1
           bash ../ci/retry.sh read node "$dir/node_modules/playwright/cli.js" install chromium
         fi
         # Репозиторий Microsoft отдаёт раннеру 403 - apt-get update падает на нём, а Chromium оттуда не нужен: убираем источник.
