@@ -67,16 +67,17 @@ def reconcile(issue, failed, daily=0, incident=0):
 
 
 def report(failed, daily=0, incident=0):
+    timeout = 12 if incident else 60
     token = os.environ["EXILEFORGE_TOKEN"].strip()
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
-    response = net.send(None, "GET", f"{API}/repos/{REPO}/issues", params={"state": "open", "labels": "vps", "per_page": 50}, headers=headers, timeout=60)
+    response = net.send(None, "GET", f"{API}/repos/{REPO}/issues", params={"state": "open", "labels": "vps", "per_page": 50}, headers=headers, timeout=timeout)
     response.raise_for_status()
     issue = next((i for i in response.json() if i["title"] == TITLE and "pull_request" not in i), None)
     failed, cutoff = reconcile(issue, failed, daily, incident)
     if not failed:
         if issue:
             net.send(None, "PATCH", f"{API}/repos/{REPO}/issues/{issue['number']}", json={"state": "closed", "state_reason": "completed"},
-                           headers=headers, timeout=60).raise_for_status()
+                           headers=headers, timeout=timeout).raise_for_status()
             print("vps health: all checks pass, issue closed")
         else:
             print("vps health: all checks pass")
@@ -89,10 +90,10 @@ def report(failed, daily=0, incident=0):
             f"прогона: {os.environ.get('RUN_URL', '')}\n\nIssue закроется сам, когда все проверки пройдут.\n\n{mark}")
     if issue is None:
         net.send(None, "POST", f"{API}/repos/{REPO}/issues", json={"title": TITLE, "body": body, "labels": ["bug", "vps"]},
-                      headers=headers, timeout=60).raise_for_status()
+                      headers=headers, timeout=timeout).raise_for_status()
         print(f"::warning::vps health: {len(failed)} failing check(s), issue opened")
     elif mark not in (issue.get("body") or "") or (not cutoff and "<!-- vps-daily " in (issue.get("body") or "")):
-        net.send(None, "PATCH", f"{API}/repos/{REPO}/issues/{issue['number']}", json={"body": body}, headers=headers, timeout=60).raise_for_status()
+        net.send(None, "PATCH", f"{API}/repos/{REPO}/issues/{issue['number']}", json={"body": body}, headers=headers, timeout=timeout).raise_for_status()
         print(f"::warning::vps health: {len(failed)} failing check(s), issue updated")
     else:
         print(f"::warning::vps health: {len(failed)} failing check(s), issue already open")

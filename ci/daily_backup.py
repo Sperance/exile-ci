@@ -12,7 +12,8 @@ def remote(command):
     try:
         result = subprocess.run(
             ["bash", "ci/vps-ssh.sh", command], env=env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            timeout=60 if command == "health" else 600,
             text=True, errors="replace", check=False,
         )
     except subprocess.TimeoutExpired:

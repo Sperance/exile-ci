@@ -1,4 +1,5 @@
 import io
+import subprocess
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
@@ -15,6 +16,17 @@ class DailyBackupTest(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             code = daily_backup.backup(perform, report, clock=Mock(side_effect=[1700000000, 1700000300, 1700000320]), sleep=sleep)
         return code, [call.args[0] for call in perform.call_args_list], report, sleep
+
+    @patch.dict("os.environ", VPS_HOST="localhost", VPS_KEY_FILE="fixture", VPS_HOST_KEY="fixture", RUNNER_TEMP="fixture")
+    @patch("daily_backup.subprocess.run")
+    def test_two_timeouts_leave_time_for_the_incident(self, process):
+        process.side_effect = subprocess.TimeoutExpired("fixture", 60)
+        report = Mock()
+        with redirect_stdout(io.StringIO()):
+            result = daily_backup.backup(daily_backup.remote, report, clock=lambda: 1700000600, sleep=Mock())
+        self.assertEqual(124, result)
+        self.assertEqual([600, 60, 600], [c.kwargs["timeout"] for c in process.call_args_list])
+        report.assert_called_once_with(["backup"], incident=1700000600)
 
     def test_one_retry_on_transient_failure_only(self):
         code, commands, report, sleep = self.simulate([
