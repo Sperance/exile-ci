@@ -25,3 +25,7 @@ CI и выкладка игры ExileForge. Код клиента и серве�
 ### QA after a minor release
 
 After a successful minor release, compare the published QA manifest with the new major and minor version. If QA is behind, run the normal client push workflow for the release commit. Recheck the manifest before reusing an unchanged build. Use the existing QA allocator, signing and test deployment checks. A patch release does not trigger this follow-up.
+
+## Scheduled backup recovery
+
+The scheduled job retries once after 300 seconds on a transport timeout, disconnect or a temporarily unavailable database. Before retrying it checks health and skips the duplicate if a valid daily archive appeared after the attempt started. A second failure records a backup incident. Keep the incident open until a newer checked archive exists. Permanent errors return immediately. Manual backup and restore stay under their existing controls.

@@ -107,6 +107,8 @@ jobs:
           VPS_HOST_KEY: ${{ vars.VPS_HOST_KEY }}
           LOG_AGE_RECIPIENT: ${{ vars.LOG_AGE_RECIPIENT }}
           COMMAND: ${{ inputs.command || 'backup' }}
+          EXILEFORGE_TOKEN: ${{ (github.event.schedule == '35 0 * * *' || inputs.command == 'backup') && secrets.EXILEFORGE_TOKEN || '' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           LINES: ${{ inputs.lines }}
         run: |
           [[ -n $HOST && -n $KEY && -n $LOG_AGE_RECIPIENT ]] || { echo '::error::DEPLOY_HOST, DEPLOY_SSH_KEY or LOG_AGE_RECIPIENT is not set'; exit 1; }
@@ -118,7 +120,11 @@ jobs:
           install -m 600 /dev/null "$RUNNER_TEMP/key" && printf '%s\n' "$KEY" > "$RUNNER_TEMP/key"
           mkdir -p logs
           code=0
-          VPS_HOST=$HOST VPS_KEY_FILE="$RUNNER_TEMP/key" bash ci/vps-ssh.sh "$line" </dev/null >"$RUNNER_TEMP/out.txt" 2>&1 || code=$?
+          if [[ $COMMAND == backup ]]; then
+            VPS_HOST=$HOST VPS_KEY_FILE="$RUNNER_TEMP/key" python3 ci/daily_backup.py >"$RUNNER_TEMP/out.txt" 2>&1 || code=$?
+          else
+            VPS_HOST=$HOST VPS_KEY_FILE="$RUNNER_TEMP/key" bash ci/vps-ssh.sh "$line" </dev/null >"$RUNNER_TEMP/out.txt" 2>&1 || code=$?
+          fi
           rm -f "$RUNNER_TEMP/key"
           # Вывод сервера - всегда в зашифрованный журнал, при любом исходе
           bash ci/encrypt-log.sh "$RUNNER_TEMP/out.txt" "logs/vps-$COMMAND.log.enc"
