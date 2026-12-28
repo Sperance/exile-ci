@@ -67,6 +67,9 @@ on:
       force_full:
         type: boolean
         default: true
+      require_android_ui:
+        type: boolean
+        default: false
       mode:
         type: string
         default: check-wip
@@ -98,6 +101,8 @@ on:
         type: boolean
         default: false
     outputs:
+      android_ui_gate:
+        value: ${{ jobs.mark-green.outputs.android_ui_gate }}
       qa_code:
         value: ${{ jobs.changes.outputs.qa_code }}
       qa_name:
@@ -170,7 +175,7 @@ jobs:
       trusted: ${{ steps.green.outputs.trusted }}
       release: ${{ steps.release.outputs.pending }}
       shots: ${{ steps.target.outputs.mode == 'shots' }}
-      ui: ${{ steps.kit.outputs.kit == 'true' || ((steps.target.outputs.mode == 'release' || steps.target.outputs.mode == 'shots') && steps.green.outputs.skip_ui != 'true') }}
+      ui: ${{ (steps.target.outputs.mode == 'check-wip' && inputs.require_android_ui) || steps.kit.outputs.kit == 'true' || ((steps.target.outputs.mode == 'release' || steps.target.outputs.mode == 'shots') && steps.green.outputs.skip_ui != 'true') }}
       stores: ${{ steps.release.outputs.stores }}
       cache: ${{ steps.target.outputs.mode == 'cache' }}
       qa: ${{ steps.qa.outputs.build }}
@@ -940,9 +945,23 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.shots != 'true' && needs.changes.outputs.stores != 'true' && needs.changes.outputs.cache != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      android_ui_gate: ${{ steps.android-gate.outputs.result }}
     env:
       TREE: ${{ needs.changes.outputs.tree }}
     steps:
+      - name: Verify required Android device gate
+        id: android-gate
+        if: needs.changes.outputs.mode == 'check-wip'
+        env:
+          UI_REQUIRED: ${{ needs.changes.outputs.ui }}
+          EMULATOR_RESULT: ${{ needs.emulator.result }}
+        run: |
+          case "$UI_REQUIRED:$EMULATOR_RESULT" in
+            true:success) echo "result=pass" >> "$GITHUB_OUTPUT" ;;
+            false:skipped) echo "result=not-required" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Android device gate incomplete: required=$UI_REQUIRED, job=$EMULATOR_RESULT"; exit 1 ;;
+          esac
       - name: Green tree file
         run: mkdir -p green && echo "$TREE" > green/tree
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

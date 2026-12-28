@@ -51,6 +51,10 @@ on:
         description: Run the Android gate and rebuild the server image even with matching inputs
         type: boolean
         default: false
+      require_android_ui:
+        description: Require Android device tests for the exact pair, independently of live QA classification
+        type: boolean
+        default: false
       client_sha:
         description: 'Exact client SHA (empty uses the current shared wip head)'
         required: false
@@ -120,6 +124,7 @@ jobs:
       client_ref: ${{ needs.resolve.outputs.client_ref }}
       server_ref: ${{ needs.resolve.outputs.server_ref }}
       server_sha: ${{ needs.resolve.outputs.server }}
+      require_android_ui: ${{ inputs.require_android_ui || inputs.force_full }}
     secrets: inherit
     # Права вызываемого workflow не выше вызывающего: client.yml просит contents, actions и packages: write (релиз, запуск
     # деплоя и постов, чтение пакетов образа в ghcr).
@@ -335,7 +340,7 @@ jobs:
   # Выкат теста из этого прогона после зелёных ворот, если для точной пары нужен новый APK.
   test:
     needs: [ resolve, server, client, guards, test-dry-run ]
-    if: ${{ !cancelled() && needs.server.result == 'success' && needs.client.result == 'success' && needs.guards.result == 'success' && needs.test-dry-run.result == 'success' && needs.client.outputs.qa_state == 'build' }}
+    if: ${{ !cancelled() && needs.server.result == 'success' && needs.client.result == 'success' && (needs.client.outputs.android_ui_gate == 'pass' || (!inputs.require_android_ui && !inputs.force_full && needs.client.outputs.android_ui_gate == 'not-required')) && needs.guards.result == 'success' && needs.test-dry-run.result == 'success' && needs.client.outputs.qa_state == 'build' }}
     uses: ./.github/workflows/client.yml
     with:
       mode: test-wip
@@ -432,7 +437,7 @@ jobs:
           SERVER_REF: ${{ needs.resolve.outputs.server_ref }}
           CLIENT: ${{ needs.resolve.outputs.client }}
           SERVER: ${{ needs.resolve.outputs.server }}
-          GREEN: ${{ needs.server.result == 'success' && needs.client.result == 'success' && needs.guards.result == 'success' && needs.test-dry-run.result == 'success' }}
+          GREEN: ${{ needs.server.result == 'success' && needs.client.result == 'success' && (needs.client.outputs.android_ui_gate == 'pass' || (!inputs.require_android_ui && !inputs.force_full && needs.client.outputs.android_ui_gate == 'not-required')) && needs.guards.result == 'success' && needs.test-dry-run.result == 'success' }}
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           . ci/branches.env

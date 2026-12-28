@@ -23,9 +23,7 @@ if not re.fullmatch("[0-9a-f]{40}", client) or not matches(apk, client, stand["s
     sys.exit(1)
 print(client)
 PY
-    ) && git cat-file -e "$base^{commit}" 2>/dev/null &&
-    git diff --quiet "$base" "$1" -- ui-kit scripts/check-kit.py scripts/test-kit.py app/src/testUiTest \
-        'app/src/androidTest/*/Kit*Test.kt' 'app/src/androidTest/*/ItemCard*Test.kt' 'app/src/androidTest/*/Forge*Test.kt'; then
+    ) && bash "$here/android-ui-diff.sh" "$base" "$1"; then
     changed=false
 fi
 echo "kit=$changed" >> "$GITHUB_OUTPUT"
